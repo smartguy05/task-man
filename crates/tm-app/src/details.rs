@@ -34,6 +34,8 @@ pub struct DetailsPage {
     tck: f64,
     sorter: Option<gtk::Sorter>,
     selection: gtk::SingleSelection,
+    /// Only read by the UI tests (to inspect column visibility).
+    #[cfg_attr(not(test), allow(dead_code))]
     view: gtk::ColumnView,
 }
 
