@@ -89,19 +89,23 @@ Measured on a 24-thread machine with ~650 processes, whole app (worker thread in
 settings, Cairo renderer. **CPU depends on how much changes on screen each second**, so the honest
 way to compare builds is back to back under the same load (alternating runs; load average ≈ 5):
 
-| Visible tab | CPU (share of one core) |
-|---|---|
-| Performance, Startup apps, Settings | ≈ 0.5–0.75 % |
-| Services | ≈ 1.2 % |
-| Processes | ≈ 1.1 % (heavy background load: up to 1.9 %) |
-| Details | ≈ 1.5 % (heavy background load: up to 5 %) |
+| Visible tab | Quiet desktop, 1 s refresh | With 14 CPU-fluctuating processes | Heavy load (load avg ≈ 5) |
+|---|---|---|---|
+| Performance, Startup apps, Settings | 0.4 % | ≈ 0.5–0.75 % | ≈ 0.75 % |
+| Services | ≈ 1.2 % | — | — |
+| Processes | **0.93–1.00 %** | ≈ 1.1 % | up to 1.9 % |
+| Details | 1.07–1.20 % | ≈ 1.4 % | up to 5 % |
+
+The first column is the original plan's condition ("< 1 % CPU idle at 1 s refresh"): Processes meets it
+(narrowly), Details misses it by ≈ 0.1 %. Hiding Details' Command line column would save only ≈ 0.05 %
+CPU (4 MB), so it stays visible.
 
 **While the window is not focused the process lists pause** (Settings → "Pause lists in the background",
 on by default) and the app drops to ≈ 0.3–0.5 %; they refresh immediately when you come back.
 
-(Steady state with 14 synthetic processes fluctuating their CPU use and load average ≈ 1; the
-"heavy load" figures were taken at load average ≈ 5. Earlier builds measured 2.8 % / 7 % under the
-heavy load.)
+("Quiet desktop" = nothing but the normal background apps, load average < 1. The churn column uses 14
+synthetic processes fluctuating their CPU use; "heavy load" was taken at load average ≈ 5, where earlier
+builds measured 2.8 % / 7 %.)
 
 Of that, the sampler thread is now ≈ 0.85 % on the process tabs (was 1.8 %): kernel threads are
 re-read every 5th scan, `/proc` files are re-read through kept-open handles, GPU use is measured
