@@ -38,5 +38,5 @@ fn main() {
     println!("-- the hot-plug check (runs every 5th tick):");
     time("list_disks", || disk::list_disks(Path::new("/sys/block")));
     time("iface_info (all NICs)", || info.nets.iter().map(|n| net::iface_info(Path::new("/sys/class/net"), &n.name)).collect::<Vec<_>>());
-    time("pci.ids load (not per tick)", gpu::load_pci_ids);
+    time("pci.ids lookup (not per tick)", || gpu::lookup_system_pci_name("1002", "73ff"));
 }

@@ -34,8 +34,15 @@ fn vendor_short(id: &str) -> &'static str {
 
 /// Look up a PCI device name in `pci.ids` text. `vendor`/`device` are 4 hex digits, no prefix.
 pub fn pci_device_name(ids: &str, vendor: &str, device: &str) -> Option<String> {
+    pci_device_name_in(ids.lines(), vendor, device)
+}
+
+/// Same, over any stream of lines, stopping at the match: the real `pci.ids` is ~1.3 MB, and holding
+/// it in memory just to find one name left that much heap resident for the app's lifetime.
+pub fn pci_device_name_in<S: AsRef<str>>(lines: impl Iterator<Item = S>, vendor: &str, device: &str) -> Option<String> {
     let mut in_vendor = false;
-    for l in ids.lines() {
+    for l in lines {
+        let l = l.as_ref();
         if l.starts_with('#') || l.is_empty() { continue; }
         if !l.starts_with('\t') {
             if in_vendor { return None; } // walked past our vendor block
@@ -63,7 +70,7 @@ fn read_trim(p: impl AsRef<Path>) -> Option<String> {
 }
 
 /// Cards under a `/sys/class/drm`-shaped root that expose amdgpu utilisation.
-pub fn discover(drm_root: &Path, pci_ids: &str) -> Vec<GpuInfo> {
+pub fn discover(drm_root: &Path, pci_lookup: &dyn Fn(&str, &str) -> Option<String>) -> Vec<GpuInfo> {
     let Ok(rd) = fs::read_dir(drm_root) else { return vec![] };
     let mut v: Vec<GpuInfo> = rd
         .filter_map(|e| {
@@ -75,7 +82,7 @@ pub fn discover(drm_root: &Path, pci_ids: &str) -> Vec<GpuInfo> {
             let vendor = read_trim(dev.join("vendor")).unwrap_or_default();
             let device = read_trim(dev.join("device")).unwrap_or_default();
             let (v4, d4) = (vendor.trim_start_matches("0x"), device.trim_start_matches("0x"));
-            let model = pci_device_name(pci_ids, v4, d4).map(|n| marketing_name(&n)).unwrap_or_else(|| format!("GPU {device}"));
+            let model = pci_lookup(v4, d4).map(|n| marketing_name(&n)).unwrap_or_else(|| format!("GPU {device}"));
             let name = [vendor_short(&vendor), &model].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
             let driver = fs::read_link(dev.join("driver")).ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
             Some(GpuInfo { card, name, driver, device_dir: dev, nvidia_index: None })
@@ -292,9 +299,11 @@ esac
     }
 }
 
-pub fn load_pci_ids() -> String {
-    ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"]
-        .iter().find_map(|p| fs::read_to_string(p).ok()).unwrap_or_default()
+/// Look a device up in the system's `pci.ids`, streaming the file line by line.
+pub fn lookup_system_pci_name(vendor: &str, device: &str) -> Option<String> {
+    use std::io::{BufRead, BufReader};
+    let file = ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"].iter().find_map(|p| fs::File::open(p).ok())?;
+    pci_device_name_in(BufReader::new(file).lines().map_while(Result::ok), vendor, device)
 }
 
 #[cfg(test)]
@@ -309,6 +318,22 @@ mod tests {
         assert_eq!(pci_device_name(IDS, "8086", "73FF").as_deref(), Some("Wrong vendor"));
         assert_eq!(pci_device_name(IDS, "1002", "ffff"), None);
         assert_eq!(pci_device_name(IDS, "9999", "73ff"), None);
+    }
+
+    #[test]
+    fn streaming_lookup_matches_the_in_memory_one_and_stops_early() {
+        let mut pulled = 0;
+        let lines = IDS.lines().inspect(|_| pulled += 1);
+        assert_eq!(pci_device_name_in(lines, "1002", "73ff").as_deref(), Some("Navi 23 [Radeon RX 6600/6600 XT/6600M]"));
+        assert!(pulled < IDS.lines().count(), "must not read past the match: pulled {pulled}");
+        assert_eq!(pci_device_name_in(IDS.lines().map(String::from), "8086", "73FF").as_deref(), Some("Wrong vendor"));
+    }
+
+    #[test]
+    fn the_system_lookup_finds_a_well_known_device_if_pci_ids_is_installed() {
+        if std::path::Path::new("/usr/share/hwdata/pci.ids").exists() || std::path::Path::new("/usr/share/misc/pci.ids").exists() {
+            assert!(lookup_system_pci_name("1002", "73ff").is_some_and(|n| n.contains("Navi 23")), "RX 6600 should resolve");
+        }
     }
 
     #[test]
@@ -330,7 +355,7 @@ mod tests {
             fs::write(dev.join("hwmon/hwmon3").join(f), format!("{v}\n")).unwrap();
         }
         fs::create_dir_all(root.join("card0-DP-1")).unwrap(); // connector dirs are ignored
-        let g = discover(&root, IDS);
+        let g = discover(&root, &|v, d| pci_device_name(IDS, v, d));
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].name, "AMD Radeon RX 6600/6600 XT/6600M");
         let s = sample(&g[0]);

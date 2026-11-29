@@ -34,7 +34,7 @@ impl StaticInfo {
             disks: disk::list_disks(Path::new("/sys/block")),
             nets,
             gpus: {
-                let mut g = gpu::discover(Path::new("/sys/class/drm"), &gpu::load_pci_ids());
+                let mut g = gpu::discover(Path::new("/sys/class/drm"), &gpu::lookup_system_pci_name);
                 g.extend(gpu::nvidia::discover());
                 g
             },

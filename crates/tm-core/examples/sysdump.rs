@@ -12,7 +12,7 @@ fn hw() {
         println!("{:8} {:5} {:>6.0} GB {:?} temp={:?}", d.name, d.kind.label(), d.size_bytes as f64 / 1e9, d.model,
             d.temp_path.as_deref().and_then(hwmon::read_temp_c));
     }
-    for g in gpu::discover(Path::new("/sys/class/drm"), &gpu::load_pci_ids()) {
+    for g in gpu::discover(Path::new("/sys/class/drm"), &gpu::lookup_system_pci_name) {
         println!("{} {} [{}]\n{:?}", g.card, g.name, g.driver, gpu::sample(&g));
     }
     for n in net::read_net_dev().unwrap_or_default().iter().filter(|n| !net::is_virtual(&n.name)) {
