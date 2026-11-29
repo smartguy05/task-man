@@ -126,6 +126,12 @@ PSS — shared pages split fairly between their users — is the honest cost):
 | Processes | 84 MB | 50 MB | 45 MB |
 | Details (default columns) | 89 MB | 56 MB | 50 MB |
 
+**Why raw RSS stays above 60 MB.** Measured on the lightest tab (≈ 69 MB RSS): 11.7 MB heap, 7.7 MB `libgtk`,
+6.8 MB the system UI font mapped for text rendering, 3.7 MB the Wayland surface buffer, and then 1–2 MB each
+across ~130 libraries. Disabling GIO's optional modules saves 1 MB and `GTK_A11Y=none` another 2 MB (at the
+cost of screen-reader support), so ≈ 67–70 MB is the floor for a GTK 4 / libadwaita app. PSS, which splits
+shared pages between the programs using them, is the fair number.
+
 Every visible Details column costs about 2 MB of PSS (11 columns ≈ 60 MB), which is why CPU time,
 Threads and Nice start hidden; turn them on with the **Columns** button.
 
@@ -138,9 +144,11 @@ met on the light tabs (CPU) and, by PSS, on every tab; the process tabs stay abo
 
 * **No per-process network column.** The kernel has no cheap per-process byte counters; doing it
   properly needs eBPF (root). System-wide and per-adapter throughput is shown.
-* **GPU:** AMD (amdgpu) is fully supported and tested. **NVIDIA** support (via `nvidia-smi`) is
-  implemented and its parser unit-tested, but has *not* been run on real NVIDIA hardware. Intel
-  GPUs aren't listed on the Performance tab (per-process GPU usage works for any DRM driver).
+* **GPU:** AMD (amdgpu) is fully supported and tested on real hardware. **NVIDIA** support (via
+  `nvidia-smi`) is tested end to end against a *stand-in* `nvidia-smi` script (discovery, the streaming
+  child, the reader thread, sampling) plus unit tests of the CSV parser, but has **not** been run on real
+  NVIDIA hardware, so the real tool's exact output rests on its documentation. Intel GPUs aren't listed on
+  the Performance tab (per-process GPU usage works for any DRM driver).
 * **Per-process GPU and Disk** columns only cover your own processes (others' `fdinfo`/`io` are
   root-only).
 * **Efficiency mode** is an approximation: nice 19 + idle I/O class. Turning it off raises the

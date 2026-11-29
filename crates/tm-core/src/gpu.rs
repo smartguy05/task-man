@@ -165,20 +165,25 @@ pub mod nvidia {
 
     /// Find NVIDIA GPUs and start the background monitor. Empty if `nvidia-smi` is absent.
     pub fn discover() -> Vec<GpuInfo> {
-        let Ok(out) = Command::new("nvidia-smi").args(["--query-gpu=index,name", "--format=csv,noheader"])
+        discover_with("nvidia-smi")
+    }
+
+    /// Like [`discover`] with an explicit command (tests point this at a stand-in script).
+    pub fn discover_with(cmd: &str) -> Vec<GpuInfo> {
+        let Ok(out) = Command::new(cmd).args(["--query-gpu=index,name", "--format=csv,noheader"])
             .stderr(Stdio::null()).output() else { return vec![] };
         if !out.status.success() { return vec![]; }
         let gpus = parse_names(&String::from_utf8_lossy(&out.stdout));
         if gpus.is_empty() { return vec![]; }
-        start_monitor();
+        start_monitor(cmd);
         gpus.into_iter().map(|(i, name)| GpuInfo {
             card: format!("nvidia{i}"), name: format!("NVIDIA {}", name.trim_start_matches("NVIDIA ")),
             driver: "nvidia".into(), device_dir: PathBuf::new(), nvidia_index: Some(i),
         }).collect()
     }
 
-    fn start_monitor() {
-        let child = Command::new("nvidia-smi")
+    fn start_monitor(cmd: &str) {
+        let child = Command::new(cmd)
             .args(["--query-gpu=index,utilization.gpu,memory.used,memory.total,temperature.gpu,fan.speed,power.draw,clocks.gr,clocks.mem",
                    "--format=csv,noheader,nounits", "--loop-ms=1000"])
             .stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null()).spawn();
@@ -187,8 +192,9 @@ pub mod nvidia {
         // The thread owns the child: when the app exits, nvidia-smi gets a broken pipe and stops.
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some((i, s)) = parse_sample_line(&line)
-                    && let Ok(mut m) = store().lock() { m.insert(i, s); }
+                if let Some((i, s)) = parse_sample_line(&line) {
+                    if let Ok(mut m) = store().lock() { m.insert(i, s); }
+                }
             }
             let _ = child.wait();
         });
@@ -228,6 +234,55 @@ pub mod nvidia {
 1, Tesla T4
 bad
 "), vec![(0, "NVIDIA GeForce RTX 3080".into()), (1, "Tesla T4".into())]);
+        }
+
+        /// End to end through a stand-in `nvidia-smi` script that prints output in the documented
+        /// CSV format: discovery, spawning the streaming child, the reader thread, the shared store
+        /// and `gpu::sample`. This validates the plumbing, NOT the real tool's output (no NVIDIA
+        /// hardware was available) — so the format fidelity rests on the documentation.
+        #[test]
+        fn plumbing_works_end_to_end_with_a_stand_in_nvidia_smi() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir().join(format!("tm-fake-smi-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let script = dir.join("nvidia-smi");
+            std::fs::write(&script, r#"#!/bin/sh
+case "$*" in
+  *index,name*) echo "7, NVIDIA GeForce RTX 3080" ;;
+  *loop-ms*) i=3; while [ $i -lt 100 ]; do echo "7, $i, 1024, 8192, 50, [N/A], 120.50, 1800, 7000"; i=$((i+7)); sleep 0.05; done ;;
+esac
+"#).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            // Executing a file just written can fail transiently ("text file busy") when another test
+            // thread forks while the file is still open; retry briefly rather than weaken the check.
+            let mut gpus = discover_with(script.to_str().unwrap());
+            for _ in 0..40 {
+                if !gpus.is_empty() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                gpus = discover_with(script.to_str().unwrap());
+            }
+            assert_eq!(gpus.len(), 1);
+            assert_eq!((gpus[0].card.as_str(), gpus[0].name.as_str(), gpus[0].nvidia_index), ("nvidia7", "NVIDIA GeForce RTX 3080", Some(7)));
+
+            // the streaming child's first lines arrive asynchronously: poll briefly
+            let mut sample = crate::gpu::sample(&gpus[0]);
+            for _ in 0..60 {
+                if sample.busy_percent.is_some() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                sample = crate::gpu::sample(&gpus[0]);
+            }
+            assert!(sample.busy_percent.is_some_and(|b| b >= 3.0), "{sample:?}");
+            assert_eq!(sample.vram_total, Some(8192 * 1024 * 1024));
+            assert_eq!((sample.temp_c, sample.power_w, sample.fan_percent), (Some(50.0), Some(120.5), None));
+            std::fs::remove_file(&script).unwrap();
+        }
+
+        #[test]
+        fn a_missing_or_failing_command_yields_no_gpus() {
+            assert!(discover_with("/definitely/not/a/real/nvidia-smi").is_empty());
+            assert!(discover_with("false").is_empty()); // exits non-zero
+            assert!(discover_with("true").is_empty());  // exits 0 but prints no GPUs
         }
 
         #[test]
