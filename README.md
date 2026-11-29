@@ -119,8 +119,9 @@ met on the light tabs (CPU) and by PSS on all but Details (just over); the proce
   root-only).
 * **Efficiency mode** is an approximation: nice 19 + idle I/O class. Turning it off raises the
   priority again, which needs the helper.
-* **Flatpak** can't see host processes, so use the `.deb`/native install (see
-  `packaging/flatpak/`; that manifest is untested).
+* **Flatpak** builds and runs (`packaging/flatpak/`, tested with the GNOME 50 runtime), but a Flatpak
+  has its own PID namespace: measured here, the sandboxed app sees **5** processes while the host has
+  667. Use the `.deb`/native install; the Flatpak is only useful for the Performance tab.
 * Not implemented: the Users tab and App history, translations (English only).
 
 ## License
