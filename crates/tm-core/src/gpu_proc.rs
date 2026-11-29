@@ -56,10 +56,16 @@ pub struct GpuProcScanner {
     /// pid -> (engine -> total ns) at the previous tick.
     prev: HashMap<u32, HashMap<String, u64>>,
     tick: u64,
+    /// Results of the last real measurement, repeated on the scans in between.
+    held: HashMap<u32, GpuUse>,
+    /// Seconds accumulated since the last real measurement.
+    acc_dt: f64,
 }
 
 /// Re-list a running process's fds this often (new processes are listed at once); fd listing is the costly part.
 const REFRESH_EVERY: u64 = 60;
+/// Measure GPU use on every Nth scan (holding the value in between).
+const MEASURE_EVERY: u64 = 2;
 
 impl GpuProcScanner {
     /// The DRM fds of a process, reduced to one representative per client.
@@ -85,6 +91,15 @@ impl GpuProcScanner {
     /// `procs` is `(pid, start_time, uid)`; `dt` is seconds since the previous call.
     pub fn scan(&mut self, root: &Path, procs: &[(u32, u64, u32)], my_uid: u32, dt: f64) -> HashMap<u32, GpuUse> {
         self.tick += 1;
+        // Reading a client's fdinfo makes the driver walk its buffers (~45 µs each), so measure
+        // only every other scan and hold the value; the rate then spans both scans.
+        self.acc_dt += dt;
+        if !(self.tick - 1).is_multiple_of(MEASURE_EVERY) {
+            let alive: HashSet<u32> = procs.iter().map(|p| p.0).collect();
+            self.held.retain(|pid, _| alive.contains(pid));
+            return self.held.clone();
+        }
+        let dt = std::mem::take(&mut self.acc_dt);
         let mut out = HashMap::new();
         let mut seen = HashSet::new();
         for &(pid, start, _) in procs.iter().filter(|p| p.2 == my_uid) {
@@ -120,6 +135,7 @@ impl GpuProcScanner {
         }
         self.fds.retain(|p, _| seen.contains(p));
         self.prev.retain(|p, _| seen.contains(p));
+        self.held = out.clone();
         out
     }
 }
@@ -171,10 +187,17 @@ mod tests {
         assert_eq!(first[&100], GpuUse { percent: 0.0, vram_kib: 1000 }, "no baseline yet; vram counted once, not per fd");
         assert!(!first.contains_key(&200));
         assert_eq!(s.fds[&100].reps, vec![5], "two fds of one client -> one representative");
-        fake_proc(&root, 1_500_000_000); // +0.5 s of gfx time in 1 s
-        let second = s.scan(&root, &procs, 1000, 1.0);
-        assert!((second[&100].percent - 50.0).abs() < 1e-9, "{:?}", second[&100]);
-        // a process that exits is forgotten
+        // The next scan only repeats the held value (measuring is every other scan)...
+        fake_proc(&root, 1_250_000_000);
+        let held = s.scan(&root, &procs, 1000, 1.0);
+        assert_eq!(held[&100], first[&100]);
+        // ...and the one after measures across both: +0.5 s of gfx time over 2 s = 25 %.
+        fake_proc(&root, 1_500_000_000);
+        let third = s.scan(&root, &procs, 1000, 1.0);
+        assert!((third[&100].percent - 25.0).abs() < 1e-9, "{:?}", third[&100]);
+        // a process that exits is dropped from the held results at once...
+        assert!(s.scan(&root, &[], 1000, 1.0).is_empty());
+        // ...and its bookkeeping is released at the next real measurement
         assert!(s.scan(&root, &[], 1000, 1.0).is_empty());
         assert!(s.prev.is_empty() && s.fds.is_empty());
         fs::remove_dir_all(&root).unwrap();

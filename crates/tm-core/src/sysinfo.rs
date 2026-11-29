@@ -87,6 +87,34 @@ pub fn cpu_mhz_avg() -> Option<f64> {
     (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64 / 1000.0)
 }
 
+/// The per-CPU `scaling_cur_freq` files, opened once: re-listing `/sys/devices/system/cpu`
+/// and failing to open the ~40 entries without cpufreq cost more than reading the values.
+pub struct CpuFreq {
+    files: Vec<fs::File>,
+}
+
+impl CpuFreq {
+    pub fn open() -> Self {
+        let mut cpus: Vec<(u32, fs::File)> = fs::read_dir("/sys/devices/system/cpu").into_iter().flatten().filter_map(|e| {
+            let e = e.ok()?;
+            let n: u32 = e.file_name().to_str()?.strip_prefix("cpu")?.parse().ok()?;
+            Some((n, fs::File::open(e.path().join("cpufreq/scaling_cur_freq")).ok()?))
+        }).collect();
+        cpus.sort_by_key(|c| c.0);
+        Self { files: cpus.into_iter().map(|c| c.1).collect() }
+    }
+
+    /// Average current frequency in MHz across the CPUs that report one.
+    pub fn avg_mhz(&self) -> Option<f64> {
+        use std::os::unix::fs::FileExt;
+        let mut buf = [0u8; 32];
+        let v: Vec<f64> = self.files.iter()
+            .filter_map(|f| { let n = f.read_at(&mut buf, 0).ok()?; std::str::from_utf8(&buf[..n]).ok()?.trim().parse::<f64>().ok() })
+            .collect();
+        (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64 / 1000.0)
+    }
+}
+
 pub fn uptime_secs() -> Option<f64> {
     fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()
 }
@@ -149,6 +177,16 @@ mod tests {
         let p = parse_psi("some avg10=1.50 avg60=0.00 avg300=0.00 total=5\nfull avg10=0.25 avg60=0.00 avg300=0.00 total=1\n");
         assert_eq!(p, Psi { some_avg10: 1.5, full_avg10: Some(0.25) });
         assert_eq!(parse_psi("some avg10=2.00 avg60=0 avg300=0 total=1\n").full_avg10, None); // cpu has no "full" line pre-5.13
+    }
+
+    #[test]
+    fn cached_cpufreq_handles_agree_with_the_directory_scan() {
+        let (cached, scanned) = (CpuFreq::open().avg_mhz(), cpu_mhz_avg());
+        match (cached, scanned) {
+            (Some(a), Some(b)) => assert!((a - b).abs() < 1500.0, "{a} vs {b}"), // frequencies move between reads
+            (None, None) => {} // no cpufreq on this machine
+            other => panic!("one path found cpufreq and the other did not: {other:?}"),
+        }
     }
 
     #[test]

@@ -9,6 +9,14 @@ use std::{
 };
 
 impl Row {
+    /// Re-derive `name_lc` if `name` changed. ASCII-equal means "still in sync" (non-ASCII names
+    /// just get recomputed, which is correct and rare).
+    fn refresh_sort_key(&mut self) {
+        if self.name_lc.len() != self.name.len() || !self.name_lc.eq_ignore_ascii_case(&self.name) {
+            self.name_lc = self.name.to_lowercase();
+        }
+    }
+
     /// A hash of everything a cell can display, to detect "nothing changed" cheaply.
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
@@ -36,6 +44,9 @@ pub struct Row {
     pub id: String,
     pub section: u8,
     pub name: String,
+    /// Lowercased `name`, kept in sync by `Node` — sorting compares this instead of lowercasing
+    /// both names on every comparison (most rows tie on the sort key, so that was the hot spot).
+    pub name_lc: String,
     pub pid: u32,
     pub cpu: f64,
     pub rss_kib: u64,
@@ -93,6 +104,7 @@ mod node {
                 *n.imp().children.borrow_mut() = Some(gio::ListStore::new::<Node>());
             }
             *n.imp().row.borrow_mut() = row;
+            n.imp().row.borrow_mut().refresh_sort_key();
             n
         }
         pub fn row(&self) -> std::cell::Ref<'_, Row> {
@@ -105,7 +117,11 @@ mod node {
         /// Returns whether it did (callers use that to skip needless re-sorting).
         pub fn update(&self, f: impl FnOnce(&mut Row)) -> bool {
             let before = self.imp().row.borrow().fingerprint();
-            f(&mut self.imp().row.borrow_mut());
+            {
+                let mut r = self.imp().row.borrow_mut();
+                f(&mut r);
+                r.refresh_sort_key();
+            }
             let changed = before != self.imp().row.borrow().fingerprint();
             if changed { self.emit_by_name::<()>("changed", &[]); }
             changed
@@ -271,7 +287,7 @@ pub fn add_column_with(view: &gtk::ColumnView, col: Col, descending: Rc<Cell<boo
             let o = ra.section.cmp(&rb.section);
             return if descending.get() { o.reverse() } else { o }.into();
         }
-        let tie = cmp_ci(&ra.name, &rb.name).then_with(|| ra.pid.cmp(&rb.pid));
+        let tie = ra.name_lc.cmp(&rb.name_lc).then_with(|| ra.pid.cmp(&rb.pid));
         // Ties stay alphabetical in both directions (the sorter will invert them when descending).
         cmp(&ra, &rb).then(if descending.get() { tie.reverse() } else { tie }).into()
     })));

@@ -64,12 +64,36 @@ pub struct Tick {
     pub process_count: usize,
     pub thread_count: u64,
     pub uptime_secs: f64,
+    /// Whether the hardware extras (GPU, CPU frequency/temperature, drive temperatures, pressure)
+    /// were sampled this tick; they are only read while the Performance tab is visible.
+    pub details: bool,
     /// Set when the set of disks or network interfaces changed (hot-plug): the UI should rebuild.
     pub new_info: Option<StaticInfo>,
 }
 
 /// Refresh drive temperatures every this many ticks.
 const DISK_TEMP_EVERY: u64 = 10;
+
+/// Per-section timing, compiled in only with `--features trace` (see examples/bench_ticks.rs).
+#[cfg(feature = "trace")]
+pub static TRACE: std::sync::Mutex<Vec<(&'static str, u128)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(feature = "trace")]
+macro_rules! sect {
+    ($name:expr, $e:expr) => {{
+        let t0 = std::time::Instant::now();
+        let r = $e;
+        let us = t0.elapsed().as_micros();
+        let mut g = TRACE.lock().unwrap();
+        match g.iter_mut().find(|x| x.0 == $name) { Some(x) => x.1 += us, None => g.push(($name, us)) }
+        r
+    }};
+}
+
+#[cfg(not(feature = "trace"))]
+macro_rules! sect {
+    ($name:expr, $e:expr) => { $e };
+}
 
 pub struct SystemSampler {
     info: StaticInfo,
@@ -83,6 +107,8 @@ pub struct SystemSampler {
     ticks: u64,
     /// Drive temperatures, refreshed every few ticks: an NVMe read asks the device (~3 ms each).
     disk_temps: HashMap<String, Option<f64>>,
+    temps_at: u64,
+    cpufreq: sysinfo::CpuFreq,
     gpu_proc: GpuProcScanner,
     my_uid: u32,
 }
@@ -101,68 +127,77 @@ impl SystemSampler {
             last_scan: Instant::now(),
             ticks: 0,
             disk_temps: HashMap::new(),
+            temps_at: 0,
+            cpufreq: sysinfo::CpuFreq::open(),
             gpu_proc: GpuProcScanner::default(),
             // SAFETY: getuid has no preconditions.
             my_uid: unsafe { libc::getuid() },
         };
         s.procs.sample(s.scanner.scan(Path::new("/proc")), s.prev_cpu.total.total(), 1.0);
-        s.prev_disks = Self::read_disks();
+        s.prev_disks = s.read_disks();
         s.prev_nets = Self::read_nets();
         s
     }
 
-    fn read_disks() -> HashMap<String, DiskCounters> {
-        std::fs::read_to_string("/proc/diskstats").map(|t| disk::parse_diskstats(&t)).unwrap_or_default()
+    fn read_disks(&self) -> HashMap<String, DiskCounters> {
+        let names: Vec<String> = self.info.disks.iter().map(|d| d.name.clone()).collect();
+        std::fs::read_to_string("/proc/diskstats").map(|t| disk::parse_diskstats_for(&t, &names)).unwrap_or_default()
             .into_iter().map(|d| (d.name.clone(), d)).collect()
     }
     fn read_nets() -> HashMap<String, IfaceStats> {
         net::read_net_dev().unwrap_or_default().into_iter().map(|n| (n.name.clone(), n)).collect()
     }
 
-    /// Sample everything. Scanning every process is the expensive part, so it only
-    /// happens when `want_processes` (a process table is on screen); otherwise just
-    /// the counts are filled in, cheaply.
-    pub fn tick(&mut self, want_processes: bool) -> Tick {
+    /// Sample everything that is needed. Scanning every process is the expensive part, so it only
+    /// happens when `want_processes` (a process table is on screen), otherwise just the counts are
+    /// filled in. The hardware extras (GPU, CPU frequency and temperature, drive temperatures,
+    /// memory pressure) are read only when `want_details` (the Performance tab is on screen).
+    pub fn tick(&mut self, want_processes: bool, want_details: bool) -> Tick {
         self.ticks += 1;
         let dt = std::mem::replace(&mut self.last, Instant::now()).elapsed().as_secs_f64();
-        let mut t = Tick::default();
+        let mut t = Tick { details: want_details, ..Default::default() };
 
-        if let Ok(now) = cpu::read_snapshot() {
+        if let Ok(now) = sect!("cpu_snapshot", cpu::read_snapshot()) {
             t.cpu_percent = now.total.utilisation_since(&self.prev_cpu.total);
             t.per_core = now.cores.iter().zip(&self.prev_cpu.cores).map(|(n, p)| n.utilisation_since(p)).collect();
             if want_processes {
                 let scan_dt = std::mem::replace(&mut self.last_scan, Instant::now()).elapsed().as_secs_f64();
-                let raw = self.scanner.scan(Path::new("/proc"));
+                let raw = sect!("proc_scan", self.scanner.scan(Path::new("/proc")));
                 t.process_count = raw.len();
                 t.thread_count = raw.iter().map(|p| p.threads as u64).sum();
                 // Per-process GPU use comes from generic DRM fdinfo, so any DRM driver works.
                 let gpu = if !Path::new("/dev/dri").exists() { HashMap::new() } else {
                     let ids: Vec<(u32, u64, u32)> = raw.iter().map(|p| (p.pid, p.start_time, p.uid)).collect();
-                    self.gpu_proc.scan(Path::new("/proc"), &ids, self.my_uid, scan_dt)
+                    sect!("gpu_proc", self.gpu_proc.scan(Path::new("/proc"), &ids, self.my_uid, scan_dt))
                 };
                 // Rates are measured over the time since the previous *scan* (which may span
                 // several ticks if no process table was visible).
-                t.processes = self.procs.sample(raw, now.total.total(), scan_dt);
+                t.processes = sect!("proc_sample", self.procs.sample(raw, now.total.total(), scan_dt));
                 for p in &mut t.processes {
                     if let Some(g) = gpu.get(&p.raw.pid) { (p.gpu_percent, p.gpu_vram_kib) = (g.percent, g.vram_kib); }
                 }
             } else {
-                t.process_count = process::count_pids(Path::new("/proc"));
+                t.process_count = sect!("count_pids", process::count_pids(Path::new("/proc")));
                 t.thread_count = process::thread_total().unwrap_or(0);
             }
             self.prev_cpu = now;
         }
-        t.cpu_mhz = sysinfo::cpu_mhz_avg();
-        t.cpu_temp_c = hwmon::cpu_temp_c(Path::new("/sys/class/hwmon"));
-        t.mem = mem::read_meminfo().unwrap_or_default();
-        t.mem_psi = sysinfo::read_psi("memory");
+        if want_details {
+            t.cpu_mhz = sect!("cpu_mhz", self.cpufreq.avg_mhz());
+            t.cpu_temp_c = sect!("cpu_temp", hwmon::cpu_temp_c(Path::new("/sys/class/hwmon")));
+        }
+        t.mem = sect!("meminfo", mem::read_meminfo().unwrap_or_default());
+        if want_details { t.mem_psi = sect!("psi", sysinfo::read_psi("memory")); }
         t.uptime_secs = sysinfo::uptime_secs().unwrap_or(0.0);
 
-        if self.ticks % DISK_TEMP_EVERY == 1 || self.disk_temps.len() != self.info.disks.len() {
-            self.disk_temps = self.info.disks.iter()
-                .map(|d| (d.name.clone(), d.temp_path.as_deref().and_then(hwmon::read_temp_c))).collect();
+        // Drive temperatures: an NVMe read asks the device (~3 ms each), so only while the
+        // Performance tab is visible, and then at most every DISK_TEMP_EVERY ticks.
+        if want_details && (self.ticks - self.temps_at >= DISK_TEMP_EVERY || self.disk_temps.len() != self.info.disks.len()) {
+            self.temps_at = self.ticks;
+            self.disk_temps = sect!("disk_temps", self.info.disks.iter()
+                .map(|d| (d.name.clone(), d.temp_path.as_deref().and_then(hwmon::read_temp_c))).collect());
         }
-        let disks = Self::read_disks();
+        let disks = sect!("diskstats", self.read_disks());
         t.disks = self.info.disks.iter().map(|d| {
             let (active, r, w) = match (self.prev_disks.get(&d.name), disks.get(&d.name)) {
                 (Some(p), Some(n)) => disk::rates(p, n, dt),
@@ -173,7 +208,7 @@ impl SystemSampler {
         }).collect();
         self.prev_disks = disks;
 
-        let nets = Self::read_nets();
+        let nets = sect!("netdev", Self::read_nets());
         t.nets = self.info.nets.iter().map(|i| {
             let (rx, tx) = match (self.prev_nets.get(&i.name), nets.get(&i.name)) {
                 (Some(p), Some(n)) => net::rates(p, n, dt),
@@ -196,7 +231,9 @@ impl SystemSampler {
             }
         }
 
-        t.gpus = self.info.gpus.iter().map(|g| GpuTick { card: g.card.clone(), s: gpu::sample(g) }).collect();
+        if want_details {
+            t.gpus = sect!("gpu_sample", self.info.gpus.iter().map(|g| GpuTick { card: g.card.clone(), s: gpu::sample(g) }).collect());
+        }
         t
     }
 }
@@ -217,15 +254,23 @@ mod tests {
         let info = StaticInfo::gather();
         let mut s = SystemSampler::new(&info);
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let t = s.tick(true);
+        let t = s.tick(true, true);
         assert!((0.0..=100.0).contains(&t.cpu_percent));
         assert_eq!(t.per_core.len(), info.cpu.logical);
         assert!(t.per_core.iter().all(|c| (0.0..=100.0).contains(c)));
         assert!(t.process_count > 0 && t.thread_count >= t.process_count as u64);
         assert!(!t.processes.is_empty());
 
+        // Hardware extras are only read when asked for, and everything else still works without them.
+        let lean = s.tick(true, false);
+        assert!(!lean.details && lean.cpu_mhz.is_none() && lean.cpu_temp_c.is_none() && lean.mem_psi.is_none() && lean.gpus.is_empty());
+        assert!(lean.mem.total > 0 && lean.disks.len() == info.disks.len() && !lean.processes.is_empty());
+        let full = s.tick(false, true);
+        assert!(full.details && full.mem_psi.is_some());
+        assert_eq!(full.gpus.len(), info.gpus.len());
+
         // Without a process table on screen: no scan, but the counts are still right.
-        let cheap = s.tick(false);
+        let cheap = s.tick(false, false);
         assert!(cheap.processes.is_empty());
         assert!(cheap.process_count > 0 && cheap.thread_count >= cheap.process_count as u64);
         assert!((cheap.process_count as i64 - t.process_count as i64).abs() < 50);

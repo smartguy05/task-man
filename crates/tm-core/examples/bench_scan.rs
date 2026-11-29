@@ -17,10 +17,10 @@ fn bench_tick() {
     let info = StaticInfo::gather();
     let mut s = SystemSampler::new(&info);
     for want in [true, false] {
-        s.tick(want);
+        s.tick(want, true);
         let t = std::time::Instant::now();
         let n = 40;
-        for _ in 0..n { s.tick(want); }
+        for _ in 0..n { s.tick(want, true); }
         println!("tick(want_processes={want}): {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / n as f64);
     }
 }

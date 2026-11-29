@@ -58,8 +58,12 @@ make deb                          # target/deb/task-man_<ver>_<arch>.deb
 `perf` is blocked on this machine (`perf_event_paranoid=4`). Sum `utime+stime` (fields 14+15 of
 `/proc/<pid>/task/*/stat`) over 10 s with the app on one tab (`--tab …`); per-thread deltas show
 whether the UI thread or the sampler is busy. `cargo run --release -p tm-core --example bench_scan`
-benchmarks the `/proc` scanner (~10 ms for ~650 processes) and a whole tick (~16 ms; ~3.5 ms
-without the process scan). Past findings: NVMe temperature reads cost ~3 ms each (cached, refreshed every
+benchmarks the `/proc` scanner (~5 ms for ~650 processes) and a whole tick (~11 ms; ~4 ms
+without the process scan). `cargo run --release -p tm-core --features trace --example bench_ticks`
+prints per-section tick timings. Past findings: `/proc` files are re-read with `pread` on kept-open handles (not open/read/close);
+kernel threads are re-read every 5th scan and *replayed* in between (`RawProcess::replayed`; the sampler
+holds their rates and keeps a per-process baseline); the UI's cost is mostly GTK repainting changed cells,
+so compare builds A/B under the same load (build the old commit in a `git worktree`). NVMe temperature reads cost ~3 ms each (cached, refreshed every
 10 ticks); GPU fdinfo reads are slow per fd (one fd per DRM client, fd lists re-listed every 60 ticks).
 
 ## Conventions

@@ -67,7 +67,7 @@ pub fn build() -> gtk::Widget {
     };
     let descending = sort_direction(&view);
     for c in [
-        col("Name", 260, false, Box::new(|r| r.name.clone()), Box::new(|a, b| cmp_ci(&a.name, &b.name))),
+        col("Name", 260, false, Box::new(|r| r.name.clone()), Box::new(|a, b| a.name_lc.cmp(&b.name_lc))),
         col("PID", 80, true, Box::new(|r| if r.pid == 0 { String::new() } else { r.pid.to_string() }), Box::new(|a, b| a.pid.cmp(&b.pid))),
         col("Status", 100, false, Box::new(|r| r.status.clone()), Box::new(|a, b| a.status.cmp(&b.status))),
         col("Startup", 100, false, Box::new(|r| r.startup.clone()), Box::new(|a, b| a.startup.cmp(&b.startup))),

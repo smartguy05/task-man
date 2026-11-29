@@ -104,7 +104,7 @@ impl ProcessesPage {
         let cols = vec![
             Col { title: "Name", width: 0, numeric: false, tree: true,
                 text: Box::new(|r| r.name.clone()), heat: Box::new(|_| None),
-                cmp: Box::new(|a, b| cmp_ci(&a.name, &b.name)) },
+                cmp: Box::new(|a, b| a.name_lc.cmp(&b.name_lc)) },
             Col { title: "PID", width: 80, numeric: true, tree: false,
                 text: Box::new(|r| if r.pid == 0 { String::new() } else { r.pid.to_string() }), heat: Box::new(|_| None),
                 cmp: Box::new(|a, b| a.pid.cmp(&b.pid)) },

@@ -57,9 +57,9 @@ fn gpu_procs() {
     use tm_core::sampler::{StaticInfo, SystemSampler};
     let mut s = SystemSampler::new(&StaticInfo::gather());
     std::thread::sleep(std::time::Duration::from_secs(1));
-    s.tick(true);
+    s.tick(true, true);
     std::thread::sleep(std::time::Duration::from_secs(1));
-    let mut p: Vec<_> = s.tick(true).processes.into_iter().filter(|p| p.gpu_vram_kib > 0 || p.gpu_percent > 0.0).collect();
+    let mut p: Vec<_> = s.tick(true, true).processes.into_iter().filter(|p| p.gpu_vram_kib > 0 || p.gpu_percent > 0.0).collect();
     p.sort_by_key(|p| std::cmp::Reverse(p.gpu_vram_kib));
     println!("{} processes use the GPU (own processes only); top by VRAM:", p.len());
     for x in p.iter().take(6) { println!("   {:20} pid={:<7} gpu={:5.1}%  vram={:>8} KiB", x.raw.name, x.raw.pid, x.gpu_percent, x.gpu_vram_kib); }

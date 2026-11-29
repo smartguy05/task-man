@@ -67,7 +67,9 @@ struct Control {
     interval_ms: Arc<AtomicU64>,
     /// True while a process list is on screen.
     need_processes: Arc<AtomicBool>,
-    /// Ask for an immediate scan (a process list just appeared).
+    /// True while the Performance tab is on screen (GPU, drive temperatures etc. are only read then).
+    need_details: Arc<AtomicBool>,
+    /// Ask for an immediate full sample (a tab that needs fresh data just appeared).
     force_scan: Arc<AtomicBool>,
 }
 
@@ -76,7 +78,7 @@ struct Control {
 /// or a forced scan) only carry process data, so the graphs keep a steady time axis.
 fn spawn_sampler(info: StaticInfo, c: &Control) -> async_channel::Receiver<(Tick, bool)> {
     let (tx, rx) = async_channel::bounded(1);
-    let (interval, need, force) = (c.interval_ms.clone(), c.need_processes.clone(), c.force_scan.clone());
+    let (interval, need, force, details) = (c.interval_ms.clone(), c.need_processes.clone(), c.force_scan.clone(), c.need_details.clone());
     std::thread::spawn(move || {
         let mut sampler = SystemSampler::new(&info);
         let (mut last_tick, mut last_graph, mut last_scan) = (Instant::now(), Instant::now(), Instant::now() - Duration::from_secs(3600));
@@ -94,7 +96,8 @@ fn spawn_sampler(info: StaticInfo, c: &Control) -> async_channel::Receiver<(Tick
             let want = need.load(Ordering::Relaxed) && due || forced;
             if want { last_scan = now; }
             // Receiver gone => window closed; stop sampling.
-            if tx.send_blocking((sampler.tick(want), graph)).is_err() { break; }
+            let want_details = details.load(Ordering::Relaxed) || forced;
+            if tx.send_blocking((sampler.tick(want, want_details), graph)).is_err() { break; }
         }
     });
     rx
@@ -106,12 +109,15 @@ fn build_ui(app: &adw::Application) {
     let ctl = Control {
         interval_ms: Arc::new(AtomicU64::new(settings.borrow().refresh.millis())),
         need_processes: Arc::default(),
+        need_details: Arc::new(AtomicBool::new(true)), // the first tick may be on the Performance tab
         force_scan: Arc::default(),
     };
 
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     let perf = Rc::new(RefCell::new(perf::build(&info)));
     stack.add_named(&perf.borrow().widget, Some("Performance"));
+    let force_on_map = { let f = ctl.force_scan.clone(); move |w: &gtk::Widget| { let f = f.clone(); w.connect_map(move |_| f.store(true, Ordering::Relaxed)); } };
+    force_on_map(&perf.borrow().widget);
     let procs_page = Rc::new(processes::ProcessesPage::new(info.mem_total_kib, info.cpu.logical));
     stack.add_named(&procs_page.widget, Some("Processes"));
     let details_page = Rc::new(details::DetailsPage::new(info.mem_total_kib, info.cpu.logical, settings.clone()));
@@ -198,7 +204,7 @@ fn build_ui(app: &adw::Application) {
     }
 
     let rx = spawn_sampler(info, &ctl);
-    let need = ctl.need_processes.clone();
+    let (need, need_details) = (ctl.need_processes.clone(), ctl.need_details.clone());
     glib::spawn_future_local(async move {
         while let Ok((mut tick, graph)) = rx.recv().await {
             // A disk or network interface appeared/disappeared: rebuild the Performance page.
@@ -208,6 +214,7 @@ fn build_ui(app: &adw::Application) {
                 let old = perf.replace(fresh);
                 stack.remove(&old.widget);
                 stack.add_named(&perf.borrow().widget, Some("Performance"));
+                force_on_map(&perf.borrow().widget);
                 if let Some(n) = shown { stack.set_visible_child_name(&n); }
             }
             if graph { perf.borrow().update(&tick); }
@@ -218,6 +225,7 @@ fn build_ui(app: &adw::Application) {
                 if details_page.widget.is_mapped() { details_page.update(&samples); }
             }
             need.store(procs_page.widget.is_mapped() || details_page.widget.is_mapped(), Ordering::Relaxed);
+            need_details.store(perf.borrow().widget.is_mapped(), Ordering::Relaxed);
         }
     });
 }

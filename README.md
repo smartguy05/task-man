@@ -84,14 +84,21 @@ See `CLAUDE.md` for architecture notes and gotchas.
 
 ## Performance
 
-Measured on a 24-thread machine with ~700 processes, whole app (worker thread included),
-default settings, Cairo renderer:
+Measured on a 24-thread machine with ~650 processes, whole app (worker thread included), default
+settings, Cairo renderer. **CPU depends on how much changes on screen each second**, so the honest
+way to compare builds is back to back under the same load (alternating runs; load average ≈ 5):
 
 | Visible tab | CPU (share of one core) |
 |---|---|
-| Performance, Startup apps, Settings | ≈ 0.5 % |
+| Performance, Startup apps, Settings | ≈ 0.5–0.75 % |
 | Services | ≈ 1.2 % |
-| Processes, Details | ≈ 1.9 % |
+| Processes | 1.9 % (previous build: 2.8 %) |
+| Details | 5 % (previous build: 7 %) — under heavy load; ≈ 2 % when the system is calm |
+
+Of that, the sampler thread is now ≈ 0.85 % on the process tabs (was 1.8 %): kernel threads are
+re-read every 5th scan, `/proc` files are re-read through kept-open handles, GPU use is measured
+every other scan, and the GPU/temperature/frequency readings are skipped unless the Performance
+tab is visible. The rest is GTK repainting the table cells whose text changes each second.
 
 Memory, per visible tab (RSS counts ~48 MB of GTK libraries shared with every other GTK app, so
 PSS — shared pages split fairly between their users — is the honest cost):
@@ -104,8 +111,8 @@ PSS — shared pages split fairly between their users — is the honest cost):
 | Details | 95 MB | 61 MB | 56 MB |
 
 The process tables are only refreshed while visible. The first plan's "<1 % CPU, <60 MB" target is
-met on the light tabs (CPU) and by PSS on all but Details (just over); the process tabs stay near
-2 % CPU because scanning ~650 `/proc` entries once a second costs about 10 ms. Setting
+met on the light tabs (CPU) and by PSS on all but Details (just over); the process tabs stay above
+1 % CPU, because of the repainting cost above plus ≈ 5 ms/s of scanning ~650 `/proc` entries. Setting
 `GTK_A11Y=none` would save ~5 MB but disables screen-reader support, so it is not used.
 
 ## Known limitations

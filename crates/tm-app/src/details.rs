@@ -64,7 +64,7 @@ impl DetailsPage {
             Col { title, width, numeric, tree: false, text, heat, cmp }
         };
         let cols = vec![
-            flat("Name", 0, false, Box::new(|r| r.name.clone()), Box::new(|_| None), Box::new(|a, b| cmp_ci(&a.name, &b.name))),
+            flat("Name", 0, false, Box::new(|r| r.name.clone()), Box::new(|_| None), Box::new(|a, b| a.name_lc.cmp(&b.name_lc))),
             flat("PID", 80, true, Box::new(|r| r.pid.to_string()), Box::new(|_| None), Box::new(|a, b| a.pid.cmp(&b.pid))),
             flat("Status", 100, false, Box::new(|r| state_label(r.state).into()), Box::new(|_| None), Box::new(|a, b| a.state.cmp(&b.state))),
             flat("User", 110, false, Box::new(|r| r.user.clone()), Box::new(|_| None), Box::new(|a, b| a.user.cmp(&b.user))),
