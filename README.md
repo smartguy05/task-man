@@ -93,9 +93,20 @@ default settings, Cairo renderer:
 | Services | ≈ 1.2 % |
 | Processes, Details | ≈ 1.9 % |
 
-Memory is ≈ 70 MB RSS on the light tabs and 85–95 MB on Processes/Details (about a third of
-that is private; the rest is shared GTK libraries). The process tables are only refreshed while
-visible.
+Memory, per visible tab (RSS counts ~48 MB of GTK libraries shared with every other GTK app, so
+PSS — shared pages split fairly between their users — is the honest cost):
+
+| Tab | RSS | PSS | Private |
+|---|---|---|---|
+| Performance | 70 MB | 36 MB | 31 MB |
+| Services | 82 MB | 49 MB | 43 MB |
+| Processes | 84 MB | 50 MB | 45 MB |
+| Details | 95 MB | 61 MB | 56 MB |
+
+The process tables are only refreshed while visible. The first plan's "<1 % CPU, <60 MB" target is
+met on the light tabs (CPU) and by PSS on all but Details (just over); the process tabs stay near
+2 % CPU because scanning ~650 `/proc` entries once a second costs about 10 ms. Setting
+`GTK_A11Y=none` would save ~5 MB but disables screen-reader support, so it is not used.
 
 ## Known limitations
 
