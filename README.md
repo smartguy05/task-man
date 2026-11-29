@@ -9,7 +9,7 @@ A Windows 11 style task manager for Linux (GNOME/GTK4 + libadwaita, written in R
 | **Details** | Every process: PID, state, user, CPU, GPU, memory, command line (and CPU time, threads, nice via the **Columns** button — hidden by default, each visible column costs ~2 MB). End / end tree / force kill / suspend / resume / efficiency mode / priority / CPU affinity. |
 | **Services** | systemd services (system or user): status, PID, startup type; start, stop, restart. |
 | **Startup apps** | XDG autostart entries; enable or disable what starts at login. |
-| **Settings** | Update speed of the process lists, default tab. |
+| **Settings** | Update speed of the process lists, pause-in-background switch, default tab. |
 
 ## Install
 
@@ -64,7 +64,8 @@ Remove it with `sudo make uninstall-helper`.
 
 ## Settings and files
 
-* `~/.config/task-man/settings.conf` — update speed, default tab, window size (plain `key=value`).
+* `~/.config/task-man/settings.conf` — update speed, default tab, window size, hidden Details columns,
+  pause-in-background (plain `key=value`).
 * The renderer defaults to GTK's software (Cairo) renderer: same CPU for this UI, ~45 MB less
   memory. Set `GSK_RENDERER=ngl` (or `vulkan`) to override.
 
@@ -94,6 +95,9 @@ way to compare builds is back to back under the same load (alternating runs; loa
 | Services | ≈ 1.2 % |
 | Processes | ≈ 1.1 % (heavy background load: up to 1.9 %) |
 | Details | ≈ 1.5 % (heavy background load: up to 5 %) |
+
+**While the window is not focused the process lists pause** (Settings → "Pause lists in the background",
+on by default) and the app drops to ≈ 0.3–0.5 %; they refresh immediately when you come back.
 
 (Steady state with 14 synthetic processes fluctuating their CPU use and load average ≈ 1; the
 "heavy load" figures were taken at load average ≈ 5. Earlier builds measured 2.8 % / 7 % under the

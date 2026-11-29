@@ -189,6 +189,11 @@ fn build_ui(app: &adw::Application) {
     // With nothing selected in the top list, GTK would select its first row when the window
     // takes focus and override Settings; focus the Settings row instead.
     if start_on_settings { GtkWindowExt::set_focus(&window, bottom.row_at_index(0).as_ref()); }
+    // Regaining focus: refresh the process lists at once so they never look stale.
+    {
+        let force = ctl.force_scan.clone();
+        window.connect_is_active_notify(move |w| if w.is_active() { force.store(true, Ordering::Relaxed); });
+    }
     window.present();
 
     // Process lists refresh only while visible (re-sorting ~700 rows for a hidden table
@@ -205,6 +210,7 @@ fn build_ui(app: &adw::Application) {
 
     let rx = spawn_sampler(info, &ctl);
     let (need, need_details) = (ctl.need_processes.clone(), ctl.need_details.clone());
+    let (settings_ui, window) = (settings.clone(), window.clone());
     glib::spawn_future_local(async move {
         while let Ok((mut tick, graph)) = rx.recv().await {
             // A disk or network interface appeared/disappeared: rebuild the Performance page.
@@ -224,7 +230,9 @@ fn build_ui(app: &adw::Application) {
                 if procs_page.widget.is_mapped() { procs_page.update(&samples); }
                 if details_page.widget.is_mapped() { details_page.update(&samples); }
             }
-            need.store(procs_page.widget.is_mapped() || details_page.widget.is_mapped(), Ordering::Relaxed);
+            // A list is only worth refreshing while someone can be looking at it.
+            let watching = !settings_ui.borrow().pause_in_background || window.is_active();
+            need.store((procs_page.widget.is_mapped() || details_page.widget.is_mapped()) && watching, Ordering::Relaxed);
             need_details.store(perf.borrow().widget.is_mapped(), Ordering::Relaxed);
         }
     });

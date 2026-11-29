@@ -50,11 +50,13 @@ pub struct Settings {
     pub height: i32,
     /// Titles of Details columns the user hid.
     pub details_hidden: Vec<String>,
+    /// Stop refreshing the process lists while the window isn't focused.
+    pub pause_in_background: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { refresh: RefreshRate::Normal, default_tab: "Performance".into(), width: 1100, height: 720, details_hidden: DEFAULT_HIDDEN.iter().map(|c| c.to_string()).collect() }
+        Self { refresh: RefreshRate::Normal, default_tab: "Performance".into(), width: 1100, height: 720, details_hidden: DEFAULT_HIDDEN.iter().map(|c| c.to_string()).collect(), pause_in_background: true }
     }
 }
 
@@ -74,6 +76,7 @@ impl Settings {
                 "default_tab" => if let Some(i) = tab_index(v) { s.default_tab = TABS[i].to_string() },
                 "width" => if let Ok(w) = v.parse::<i32>() { s.width = w.clamp(500, 10000) },
                 "height" => if let Ok(h) = v.parse::<i32>() { s.height = h.clamp(400, 10000) },
+                "pause_in_background" => s.pause_in_background = !matches!(v.to_lowercase().as_str(), "false" | "0" | "no" | "off"),
                 "details_hidden" => s.details_hidden = v.split(',').map(str::trim).filter(|c| !c.is_empty()).map(String::from).collect(),
                 _ => {}
             }
@@ -82,8 +85,8 @@ impl Settings {
     }
 
     pub fn render(&self) -> String {
-        format!("refresh={}\ndefault_tab={}\nwidth={}\nheight={}\ndetails_hidden={}\n",
-            self.refresh.key(), self.default_tab, self.width, self.height, self.details_hidden.join(","))
+        format!("refresh={}\ndefault_tab={}\nwidth={}\nheight={}\ndetails_hidden={}\npause_in_background={}\n",
+            self.refresh.key(), self.default_tab, self.width, self.height, self.details_hidden.join(","), self.pause_in_background)
     }
 
     pub fn path() -> PathBuf {
@@ -113,7 +116,7 @@ mod tests {
     fn defaults_and_roundtrip() {
         let d = Settings::default();
         assert_eq!(Settings::parse(&d.render()), d);
-        let s = Settings { refresh: RefreshRate::High, default_tab: "Details".into(), width: 900, height: 600, details_hidden: vec!["GPU".into(), "Nice".into()] };
+        let s = Settings { refresh: RefreshRate::High, default_tab: "Details".into(), width: 900, height: 600, details_hidden: vec!["GPU".into(), "Nice".into()], pause_in_background: false };
         assert_eq!(Settings::parse(&s.render()), s);
     }
 
@@ -134,6 +137,17 @@ mod tests {
         // and a saved choice round-trips exactly
         let s = Settings { details_hidden: vec!["GPU".into()], ..Default::default() };
         assert_eq!(Settings::parse(&s.render()).details_hidden, ["GPU"]);
+    }
+
+    #[test]
+    fn pausing_in_the_background_is_on_by_default_and_can_be_turned_off() {
+        assert!(Settings::default().pause_in_background);
+        assert!(Settings::parse("").pause_in_background);
+        for off in ["false", "FALSE", "0", "no", "off"] { assert!(!Settings::parse(&format!("pause_in_background={off}\n")).pause_in_background, "{off}"); }
+        assert!(Settings::parse("pause_in_background=true\n").pause_in_background);
+        assert!(Settings::parse("pause_in_background=banana\n").pause_in_background, "unknown values keep the default");
+        let s = Settings { pause_in_background: false, ..Default::default() };
+        assert!(!Settings::parse(&s.render()).pause_in_background);
     }
 
     #[test]

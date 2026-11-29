@@ -25,7 +25,11 @@ make deb                          # target/deb/task-man_<ver>_<arch>.deb
   pages only call `sorter.changed()` when something did.
 * **Process tables only refresh while visible** (`main.rs`: `is_mapped()` + `need_processes` flag).
   When no process tab is shown the worker skips the `/proc` scan entirely (that's most of the CPU).
-* **`SystemSampler::tick(want_processes)`**: rates for processes are over the time since the last
+* **Lists pause while the window is unfocused** (`pause_in_background`, `main.rs`: `window.is_active()`;
+  `connect_is_active_notify` forces a catch-up scan). Test it with a second window holding focus
+  (`gnome-calculator`) — freshly launched windows are focused, so a plain background launch is *not* a
+  valid test of it.
+* **`SystemSampler::tick(want_processes, want_details)`**: rates for processes are over the time since the last
   *scan*, which may span several ticks.
 
 ## Gotchas (each one bit us)

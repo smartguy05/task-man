@@ -28,6 +28,17 @@ pub fn build(settings: Rc<RefCell<Settings>>, interval: Arc<AtomicU64>) -> gtk::
         });
     }
     speed.add(&row);
+    let bg = adw::SwitchRow::builder().title("Pause lists in the background")
+        .subtitle("Stop refreshing the process lists while this window isn't focused, and catch up when it is")
+        .active(settings.borrow().pause_in_background).build();
+    {
+        let settings = settings.clone();
+        bg.connect_active_notify(move |r| {
+            settings.borrow_mut().pause_in_background = r.is_active();
+            save(&settings);
+        });
+    }
+    speed.add(&bg);
     page.add(&speed);
 
     let general = adw::PreferencesGroup::builder().title("General").build();
