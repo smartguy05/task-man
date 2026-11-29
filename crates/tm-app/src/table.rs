@@ -138,14 +138,18 @@ pub fn f64_cmp(a: f64, b: f64) -> Ordering {
     a.partial_cmp(&b).unwrap_or(Ordering::Equal)
 }
 
+pub type TextFn = Box<dyn Fn(&Row) -> String>;
+pub type HeatFn = Box<dyn Fn(&Row) -> Option<f64>>;
+pub type CmpFn = Box<dyn Fn(&Row, &Row) -> Ordering>;
+
 pub struct Col {
     pub title: &'static str,
     pub width: i32,
     pub numeric: bool,
     pub tree: bool,
-    pub text: Box<dyn Fn(&Row) -> String>,
-    pub heat: Box<dyn Fn(&Row) -> Option<f64>>,
-    pub cmp: Box<dyn Fn(&Row, &Row) -> Ordering>,
+    pub text: TextFn,
+    pub heat: HeatFn,
+    pub cmp: CmpFn,
 }
 
 /// The node behind a ListItem. In a tree the item is a `TreeListRow` wrapping the
@@ -253,7 +257,7 @@ pub fn add_column_with(view: &gtk::ColumnView, col: Col, descending: Rc<Cell<boo
         // SAFETY: matches the set_data in bind (same type).
         let id = unsafe { li.steal_data::<glib::SignalHandlerId>("changed-handler") };
         if let (Some(id), Some((_, node))) = (id, list_node(li)) { node.disconnect(id); }
-        if tree { if let Some(e) = li.child().and_downcast::<gtk::TreeExpander>() { e.set_list_row(None); } }
+        if tree && let Some(e) = li.child().and_downcast::<gtk::TreeExpander>() { e.set_list_row(None); }
     });
     let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
     column.set_fixed_width(width);

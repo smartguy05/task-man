@@ -49,12 +49,14 @@ make deb                          # target/deb/task-man_<ver>_<arch>.deb
 
 `perf` is blocked on this machine (`perf_event_paranoid=4`). Sum `utime+stime` (fields 14+15 of
 `/proc/<pid>/task/*/stat`) over 10 s with the app on one tab (`--tab …`); per-thread deltas show
-whether the UI thread or the sampler is busy. `cargo run --release -p tm-core --example scan_time`
-benchmarks the `/proc` scanner (~10 ms for ~700 processes).
+whether the UI thread or the sampler is busy. `cargo run --release -p tm-core --example bench_scan`
+benchmarks the `/proc` scanner (~10 ms for ~650 processes) and a whole tick (~16 ms; ~3.5 ms
+without the process scan). Past findings: NVMe temperature reads cost ~3 ms each (cached, refreshed every
+10 ticks); GPU fdinfo reads are slow per fd (one fd per DRM client, fd lists re-listed every 60 ticks).
 
 ## Conventions
 
 * App id / D-Bus names use `io.github.smartguy05.TaskMan…` — change in one pass before publishing
   (grep the id; it appears in `data/`, `Makefile`, `tm-core/src/elevated.rs`, `main.rs`, `prefs.rs`).
-* Don't commit `target/`. `examples/` in `tm-core` are small debugging dumps (`hw_dump`, `svc_dump`, …).
+* Don't commit `target/`. `tm-core/examples/`: `sysdump` (what the samplers see: hw|tree|services|gpu), `bench_scan` (scanner + whole-tick benchmark) and `bench_parts` (per-component tick timings — start here when the worker gets slow).
 * No `rm -rf "$VAR"` in scripts (the build script stages into a fresh `mktemp -d` instead).

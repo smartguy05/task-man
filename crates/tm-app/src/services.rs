@@ -62,7 +62,7 @@ pub fn build() -> gtk::Widget {
 
     let view = gtk::ColumnView::builder().show_row_separators(false).build();
     view.add_css_class("proc-view");
-    let col = |title, width, numeric, text: Box<dyn Fn(&Row) -> String>, cmp: Box<dyn Fn(&Row, &Row) -> std::cmp::Ordering>| {
+    let col = |title, width, numeric, text: TextFn, cmp: CmpFn| {
         Col { title, width, numeric, tree: false, text, heat: Box::new(|_| None), cmp }
     };
     let descending = sort_direction(&view);
@@ -205,7 +205,7 @@ fn reconcile(store: &gio::ListStore, index: &mut HashMap<String, Node>, units: V
     }
     index.retain(|name, n| {
         let keep = alive.contains(name);
-        if !keep { if let Some(pos) = store.find(n) { store.remove(pos); } }
+        if !keep && let Some(pos) = store.find(n) { store.remove(pos); }
         keep
     });
     if !added.is_empty() { store.extend_from_slice(&added); }

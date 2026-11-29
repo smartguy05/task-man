@@ -44,7 +44,9 @@ pub struct GpuUse {
 
 struct FdCache {
     start_time: u64,
-    fds: Vec<u32>,
+    /// One fd per distinct DRM client. fds of the same client report identical numbers, and
+    /// each read makes the driver walk the client's buffers, so reading them all is wasteful.
+    reps: Vec<u32>,
     scanned_at: u64,
 }
 
@@ -56,9 +58,21 @@ pub struct GpuProcScanner {
     tick: u64,
 }
 
-const REFRESH_EVERY: u64 = 15;
+/// Re-list a running process's fds this often (new processes are listed at once); fd listing is the costly part.
+const REFRESH_EVERY: u64 = 60;
 
 impl GpuProcScanner {
+    /// The DRM fds of a process, reduced to one representative per client.
+    fn client_fds(root: &Path, pid: u32) -> Vec<u32> {
+        let mut fds = Self::drm_fds(root, pid);
+        fds.sort_unstable();
+        let mut seen = HashSet::new();
+        fds.retain(|fd| {
+            fs::read_to_string(root.join(format!("{pid}/fdinfo/{fd}"))).ok().and_then(|t| parse_drm_fdinfo(&t)).is_some_and(|c| seen.insert(c.id))
+        });
+        fds
+    }
+
     fn drm_fds(root: &Path, pid: u32) -> Vec<u32> {
         let Ok(rd) = fs::read_dir(root.join(pid.to_string()).join("fd")) else { return vec![] };
         rd.filter_map(|e| {
@@ -76,15 +90,15 @@ impl GpuProcScanner {
         for &(pid, start, _) in procs.iter().filter(|p| p.2 == my_uid) {
             seen.insert(pid);
             // Stagger rescans by pid so they don't all land on the same tick.
-            let stale = self.fds.get(&pid).is_none_or(|c| c.start_time != start || (self.tick + pid as u64) % REFRESH_EVERY == 0 && self.tick - c.scanned_at >= REFRESH_EVERY);
+            let stale = self.fds.get(&pid).is_none_or(|c| c.start_time != start || (self.tick + pid as u64).is_multiple_of(REFRESH_EVERY) && self.tick - c.scanned_at >= REFRESH_EVERY);
             if stale {
-                self.fds.insert(pid, FdCache { start_time: start, fds: Self::drm_fds(root, pid), scanned_at: self.tick });
+                self.fds.insert(pid, FdCache { start_time: start, reps: Self::client_fds(root, pid), scanned_at: self.tick });
             }
             let cache = &self.fds[&pid];
-            if cache.fds.is_empty() { continue; }
+            if cache.reps.is_empty() { continue; }
             // Several fds can share one client; count each client once.
             let mut clients: HashMap<u64, DrmClient> = HashMap::new();
-            for fd in &cache.fds {
+            for fd in &cache.reps {
                 if let Some(c) = fs::read_to_string(root.join(format!("{pid}/fdinfo/{fd}"))).ok().and_then(|t| parse_drm_fdinfo(&t)) {
                     clients.insert(c.id, c);
                 }
@@ -156,6 +170,7 @@ mod tests {
         let first = s.scan(&root, &procs, 1000, 1.0);
         assert_eq!(first[&100], GpuUse { percent: 0.0, vram_kib: 1000 }, "no baseline yet; vram counted once, not per fd");
         assert!(!first.contains_key(&200));
+        assert_eq!(s.fds[&100].reps, vec![5], "two fds of one client -> one representative");
         fake_proc(&root, 1_500_000_000); // +0.5 s of gfx time in 1 s
         let second = s.scan(&root, &procs, 1000, 1.0);
         assert!((second[&100].percent - 50.0).abs() < 1e-9, "{:?}", second[&100]);

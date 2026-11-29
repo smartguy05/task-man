@@ -63,13 +63,11 @@ pub fn parse_proc_stat(text: &str) -> CpuSnapshot {
             if let Some(t) = parse_line(agg) {
                 snap.total = t;
             }
-        } else if let Some((idx, vals)) = rest.split_once(' ') {
-            if idx.chars().all(|c| c.is_ascii_digit()) {
-                if let Some(t) = parse_line(vals) {
+        } else if let Some((idx, vals)) = rest.split_once(' ')
+            && idx.chars().all(|c| c.is_ascii_digit())
+                && let Some(t) = parse_line(vals) {
                     snap.cores.push(t);
                 }
-            }
-        }
     }
     snap
 }

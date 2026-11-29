@@ -68,6 +68,9 @@ pub struct Tick {
     pub new_info: Option<StaticInfo>,
 }
 
+/// Refresh drive temperatures every this many ticks.
+const DISK_TEMP_EVERY: u64 = 10;
+
 pub struct SystemSampler {
     info: StaticInfo,
     scanner: ProcessScanner,
@@ -78,6 +81,8 @@ pub struct SystemSampler {
     last: Instant,
     last_scan: Instant,
     ticks: u64,
+    /// Drive temperatures, refreshed every few ticks: an NVMe read asks the device (~3 ms each).
+    disk_temps: HashMap<String, Option<f64>>,
     gpu_proc: GpuProcScanner,
     my_uid: u32,
 }
@@ -95,6 +100,7 @@ impl SystemSampler {
             last: Instant::now(),
             last_scan: Instant::now(),
             ticks: 0,
+            disk_temps: HashMap::new(),
             gpu_proc: GpuProcScanner::default(),
             // SAFETY: getuid has no preconditions.
             my_uid: unsafe { libc::getuid() },
@@ -152,6 +158,10 @@ impl SystemSampler {
         t.mem_psi = sysinfo::read_psi("memory");
         t.uptime_secs = sysinfo::uptime_secs().unwrap_or(0.0);
 
+        if self.ticks % DISK_TEMP_EVERY == 1 || self.disk_temps.len() != self.info.disks.len() {
+            self.disk_temps = self.info.disks.iter()
+                .map(|d| (d.name.clone(), d.temp_path.as_deref().and_then(hwmon::read_temp_c))).collect();
+        }
         let disks = Self::read_disks();
         t.disks = self.info.disks.iter().map(|d| {
             let (active, r, w) = match (self.prev_disks.get(&d.name), disks.get(&d.name)) {
@@ -159,7 +169,7 @@ impl SystemSampler {
                 _ => (0.0, 0.0, 0.0),
             };
             DiskTick { name: d.name.clone(), active_percent: active, read_bps: r, write_bps: w,
-                temp_c: d.temp_path.as_deref().and_then(hwmon::read_temp_c) }
+                temp_c: self.disk_temps.get(&d.name).copied().flatten() }
         }).collect();
         self.prev_disks = disks;
 
@@ -174,7 +184,7 @@ impl SystemSampler {
         self.prev_nets = nets;
 
         // Hot-plug: re-list disks and interfaces every few ticks (cheap sysfs reads).
-        if self.ticks % 5 == 0 {
+        if self.ticks.is_multiple_of(5) {
             let disks = disk::list_disks(Path::new("/sys/block"));
             let nets: Vec<NetInfo> = net::read_net_dev().unwrap_or_default().into_iter().filter(|n| !net::is_virtual(&n.name))
                 .map(|n| net::iface_info(Path::new("/sys/class/net"), &n.name)).collect();

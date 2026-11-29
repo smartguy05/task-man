@@ -306,7 +306,7 @@ impl ProcessesPage {
 
         // 3. Re-sort (and re-filter while a search is active, as membership may change).
         if !self.search.text().is_empty() { self.filter.changed(gtk::FilterChange::Different); }
-        if dirty.get() { if let Some(s) = &self.sorter { s.changed(gtk::SorterChange::Different); } }
+        if dirty.get() && let Some(s) = &self.sorter { s.changed(gtk::SorterChange::Different); }
 
         // 4. Keep the selection on the same node if the sort moved it.
         if let Some(sel) = selected {
@@ -338,7 +338,7 @@ impl ProcessesPage {
         // Expanding inserts rows below, so walk by index until nothing new appears.
         let mut i = 0;
         while i < self.selection.n_items() {
-            if let Some(r) = self.selection.item(i).and_downcast::<gtk::TreeListRow>() { if r.is_expandable() { r.set_expanded(true); } }
+            if let Some(r) = self.selection.item(i).and_downcast::<gtk::TreeListRow>() && r.is_expandable() { r.set_expanded(true); }
             i += 1;
         }
     }

@@ -98,7 +98,7 @@ impl ProcActions {
                 let mut all = Vec::new();
                 for (pid, _) in selected() {
                     for p in actions::tree_pids(&pairs, pid).into_iter().rev() { // children first
-                        if let Some(&(_, _, st)) = t.iter().find(|x| x.0 == p) { if !all.contains(&(p, st)) { all.push((p, st)); } }
+                        if let Some(&(_, _, st)) = t.iter().find(|x| x.0 == p) && !all.contains(&(p, st)) { all.push((p, st)); }
                     }
                 }
                 drop(t);

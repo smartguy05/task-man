@@ -90,9 +90,8 @@ default settings, Cairo renderer:
 | Visible tab | CPU (share of one core) |
 |---|---|
 | Performance, Startup apps, Settings | ≈ 0.5 % |
-| Services | ≈ 1.3 % |
-| Processes | ≈ 2.3–3 % |
-| Details | ≈ 2.5–4 % |
+| Services | ≈ 1.2 % |
+| Processes, Details | ≈ 1.9 % |
 
 Memory is ≈ 70 MB RSS on the light tabs and 85–95 MB on Processes/Details (about a third of
 that is private; the rest is shared GTK libraries). The process tables are only refreshed while

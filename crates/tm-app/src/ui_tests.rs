@@ -99,8 +99,7 @@ fn pages_build_the_right_tree() {
     assert_eq!(d.rows().len(), 2, "exited process must leave the table");
 
     // ---------- Details: hidden columns come back hidden ----------
-    let mut s = crate::settings::Settings::default();
-    s.details_hidden = vec!["GPU".into(), "Nice".into(), "Name".into()];
+    let s = crate::settings::Settings { details_hidden: vec!["GPU".into(), "Nice".into(), "Name".into()], ..Default::default() };
     let d2 = DetailsPage::new(8_000_000, 4, std::rc::Rc::new(std::cell::RefCell::new(s)));
     let cols = d2.visible_columns();
     assert!(!cols.contains(&"GPU".to_string()) && !cols.contains(&"Nice".to_string()), "{cols:?}");

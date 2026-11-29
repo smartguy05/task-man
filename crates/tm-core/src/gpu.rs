@@ -187,9 +187,8 @@ pub mod nvidia {
         // The thread owns the child: when the app exits, nvidia-smi gets a broken pipe and stops.
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some((i, s)) = parse_sample_line(&line) {
-                    if let Ok(mut m) = store().lock() { m.insert(i, s); }
-                }
+                if let Some((i, s)) = parse_sample_line(&line)
+                    && let Ok(mut m) = store().lock() { m.insert(i, s); }
             }
             let _ = child.wait();
         });

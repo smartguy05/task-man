@@ -60,7 +60,7 @@ impl DetailsPage {
 
         let view = gtk::ColumnView::builder().show_row_separators(false).build();
         view.add_css_class("proc-view");
-        let flat = |title, width, numeric, text: Box<dyn Fn(&Row) -> String>, heat: Box<dyn Fn(&Row) -> Option<f64>>, cmp: Box<dyn Fn(&Row, &Row) -> std::cmp::Ordering>| {
+        let flat = |title, width, numeric, text: TextFn, heat: HeatFn, cmp: CmpFn| {
             Col { title, width, numeric, tree: false, text, heat, cmp }
         };
         let cols = vec![
@@ -178,14 +178,13 @@ impl DetailsPage {
             keep
         });
         if !added.is_empty() { dirty = true; self.store.extend_from_slice(&added); }
-        if dirty { if let Some(s) = &self.sorter { s.changed(gtk::SorterChange::Different); } }
+        if dirty && let Some(s) = &self.sorter { s.changed(gtk::SorterChange::Different); }
 
-        if let Some(sel) = selected {
-            if self.selection.selected_item().and_downcast::<Node>().as_ref() != Some(&sel) {
+        if let Some(sel) = selected
+            && self.selection.selected_item().and_downcast::<Node>().as_ref() != Some(&sel) {
                 let pos = (0..self.selection.n_items()).find(|&i| self.selection.item(i).and_downcast::<Node>().as_ref() == Some(&sel));
                 if let Some(p) = pos { self.selection.set_selected(p); }
             }
-        }
     }
 }
 

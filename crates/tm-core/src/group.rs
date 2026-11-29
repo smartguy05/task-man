@@ -85,14 +85,12 @@ fn app_id_from_unit(unit: &str) -> Option<String> {
 fn unit_label(unit: &str) -> String {
     let base = unescape(strip_unit_ext(unit));
     // `system-cups.slice` is the slice for the cups services, not a thing called "system-cups".
-    if unit.ends_with(".slice") {
-        if let Some(rest) = base.strip_prefix("system-").filter(|r| !r.is_empty()) { return rest.to_string(); }
-    }
-    if let Some(id) = base.strip_prefix("docker-") {
-        if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if unit.ends_with(".slice")
+        && let Some(rest) = base.strip_prefix("system-").filter(|r| !r.is_empty()) { return rest.to_string(); }
+    if let Some(id) = base.strip_prefix("docker-")
+        && id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return format!("Docker container {}", &id[..12]);
         }
-    }
     base
 }
 
