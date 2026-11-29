@@ -63,7 +63,7 @@ without the process scan). `cargo run --release -p tm-core --features trace --ex
 prints per-section tick timings. Past findings: `/proc` files are re-read with `pread` on kept-open handles (not open/read/close);
 kernel threads are re-read every 5th scan and *replayed* in between (`RawProcess::replayed`; the sampler
 holds their rates and keeps a per-process baseline); the UI's cost is mostly GTK repainting changed cells,
-so compare builds A/B under the same load (build the old commit in a `git worktree`). NVMe temperature reads cost ~3 ms each (cached, refreshed every
+so compare builds A/B under the same load, ideally with reproducible churn (a dozen `bash` loops that burn CPU for random spans) — ablation toggles showed re-sorting is the dominant UI cost, hence `table::is_sorted` (build the old commit in a `git worktree`). NVMe temperature reads cost ~3 ms each (cached, refreshed every
 10 ticks); GPU fdinfo reads are slow per fd (one fd per DRM client, fd lists re-listed every 60 ticks).
 
 ## Conventions

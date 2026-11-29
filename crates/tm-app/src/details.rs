@@ -178,7 +178,8 @@ impl DetailsPage {
             keep
         });
         if !added.is_empty() { dirty = true; self.store.extend_from_slice(&added); }
-        if dirty && let Some(s) = &self.sorter { s.changed(gtk::SorterChange::Different); }
+        // New rows are inserted in order by the sort model; only re-sort if values moved a row.
+        if dirty && let Some(s) = &self.sorter && !is_sorted(&self.selection, s) { s.changed(gtk::SorterChange::Different); }
 
         if let Some(sel) = selected
             && self.selection.selected_item().and_downcast::<Node>().as_ref() != Some(&sel) {

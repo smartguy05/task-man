@@ -190,6 +190,25 @@ pub fn sort_direction(view: &gtk::ColumnView) -> Rc<Cell<bool>> {
     descending
 }
 
+/// Is the model's current order already valid for `sorter` (no adjacent pair out of order)?
+///
+/// After most refreshes values changed but the order did not, and asking GTK to re-sort anyway
+/// is the single biggest UI cost (it re-processes a large changed range). This check is a cheap
+/// linear pass, so callers only call `sorter.changed()` when it returns false.
+pub fn is_sorted(model: &impl IsA<gio::ListModel>, sorter: &gtk::Sorter) -> bool {
+    let mut prev: Option<glib::Object> = None;
+    for i in 0..model.n_items() {
+        let Some(cur) = model.item(i) else { return false };
+        if let Some(p) = &prev
+            && sorter.compare(p, &cur) == gtk::Ordering::Larger
+        {
+            return false;
+        }
+        prev = Some(cur);
+    }
+    true
+}
+
 /// Called on right-click with the row's position and the click point (in the cell's coordinates).
 pub type ContextFn = Rc<dyn Fn(u32, &gtk::Widget, f64, f64)>;
 

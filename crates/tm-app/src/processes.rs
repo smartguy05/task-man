@@ -60,6 +60,8 @@ pub struct ProcessesPage {
     apps: RefCell<HashMap<String, AppInfo>>,
     my_uid: u32,
     sorter: Option<gtk::Sorter>,
+    /// The sorter the (flattened) tree is actually ordered by, for `is_sorted`.
+    row_sorter: gtk::Sorter,
     filter: gtk::CustomFilter,
     search: gtk::SearchEntry,
     selection: gtk::SingleSelection,
@@ -149,7 +151,8 @@ impl ProcessesPage {
         for c in cols { add_column_with(&view, c, descending.clone(), Some(context.clone())); }
 
         let sorter = view.sorter();
-        let sorted = gtk::SortListModel::new(Some(tree), Some(gtk::TreeListRowSorter::new(sorter.clone())));
+        let row_sorter = gtk::TreeListRowSorter::new(sorter.clone());
+        let sorted = gtk::SortListModel::new(Some(tree), Some(row_sorter.clone()));
         let selection = gtk::SingleSelection::new(Some(sorted));
         selection.set_autoselect(false);
         selection.set_can_unselect(true);
@@ -198,7 +201,7 @@ impl ProcessesPage {
         let actions = ProcActions::install(&page, selected, cpu_count);
         Self {
             widget: page.upcast(), sections, groups: Default::default(), leaves: Default::default(),
-            apps: Default::default(), my_uid, sorter, filter, search, selection, actions,
+            apps: Default::default(), my_uid, sorter, row_sorter: row_sorter.upcast(), filter, search, selection, actions,
         }
     }
 
@@ -306,7 +309,8 @@ impl ProcessesPage {
 
         // 3. Re-sort (and re-filter while a search is active, as membership may change).
         if !self.search.text().is_empty() { self.filter.changed(gtk::FilterChange::Different); }
-        if dirty.get() && let Some(s) = &self.sorter { s.changed(gtk::SorterChange::Different); }
+        // Re-sort only if a changed value actually put a row out of order (cheap linear check).
+        if dirty.get() && let Some(s) = &self.sorter && !is_sorted(&self.selection, &self.row_sorter) { s.changed(gtk::SorterChange::Different); }
 
         // 4. Keep the selection on the same node if the sort moved it.
         if let Some(sel) = selected {

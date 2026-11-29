@@ -92,13 +92,19 @@ way to compare builds is back to back under the same load (alternating runs; loa
 |---|---|
 | Performance, Startup apps, Settings | ≈ 0.5–0.75 % |
 | Services | ≈ 1.2 % |
-| Processes | 1.9 % (previous build: 2.8 %) |
-| Details | 5 % (previous build: 7 %) — under heavy load; ≈ 2 % when the system is calm |
+| Processes | ≈ 1.1 % (heavy background load: up to 1.9 %) |
+| Details | ≈ 1.5 % (heavy background load: up to 5 %) |
+
+(Steady state with 14 synthetic processes fluctuating their CPU use and load average ≈ 1; the
+"heavy load" figures were taken at load average ≈ 5. Earlier builds measured 2.8 % / 7 % under the
+heavy load.)
 
 Of that, the sampler thread is now ≈ 0.85 % on the process tabs (was 1.8 %): kernel threads are
 re-read every 5th scan, `/proc` files are re-read through kept-open handles, GPU use is measured
 every other scan, and the GPU/temperature/frequency readings are skipped unless the Performance
-tab is visible. The rest is GTK repainting the table cells whose text changes each second.
+tab is visible. The UI thread adds ≈ 0.2 % (Processes) to ≈ 0.5 % (Details) in steady state; it
+only re-sorts when a changed value actually put a row out of order (checked with a linear pass), because
+re-sorting was the dominant UI cost in controlled experiments (cells' heat-map classes and refreshes were not).
 
 Memory, per visible tab (RSS counts ~48 MB of GTK libraries shared with every other GTK app, so
 PSS — shared pages split fairly between their users — is the honest cost):
