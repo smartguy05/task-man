@@ -6,7 +6,7 @@ A Windows 11 style task manager for Linux (GNOME/GTK4 + libadwaita, written in R
 |---|---|
 | **Processes** | Apps, Background and System processes in an expandable tree. Multi-process apps (Chrome, Terminal, …) collapse into one row with summed CPU / memory / disk / GPU. Heat-mapped columns, search, right-click menu. |
 | **Performance** | Live graphs and statistics for CPU (overall or per logical processor), memory (incl. pressure), every physical disk, every network adapter, and the GPU. |
-| **Details** | Every process: PID, state, user, CPU, CPU time, GPU, memory, threads, nice, command line. End / end tree / force kill / suspend / resume / efficiency mode / priority / CPU affinity. |
+| **Details** | Every process: PID, state, user, CPU, GPU, memory, command line (and CPU time, threads, nice via the **Columns** button — hidden by default, each visible column costs ~2 MB). End / end tree / force kill / suspend / resume / efficiency mode / priority / CPU affinity. |
 | **Services** | systemd services (system or user): status, PID, startup type; start, stop, restart. |
 | **Startup apps** | XDG autostart entries; enable or disable what starts at login. |
 | **Settings** | Update speed of the process lists, default tab. |
@@ -114,10 +114,13 @@ PSS — shared pages split fairly between their users — is the honest cost):
 | Performance | 70 MB | 36 MB | 31 MB |
 | Services | 82 MB | 49 MB | 43 MB |
 | Processes | 84 MB | 50 MB | 45 MB |
-| Details | 95 MB | 61 MB | 56 MB |
+| Details (default columns) | 89 MB | 56 MB | 50 MB |
+
+Every visible Details column costs about 2 MB of PSS (11 columns ≈ 60 MB), which is why CPU time,
+Threads and Nice start hidden; turn them on with the **Columns** button.
 
 The process tables are only refreshed while visible. The first plan's "<1 % CPU, <60 MB" target is
-met on the light tabs (CPU) and by PSS on all but Details (just over); the process tabs stay above
+met on the light tabs (CPU) and, by PSS, on every tab; the process tabs stay above
 1 % CPU, because of the repainting cost above plus ≈ 5 ms/s of scanning ~650 `/proc` entries. Setting
 `GTK_A11Y=none` would save ~5 MB but disables screen-reader support, so it is not used.
 

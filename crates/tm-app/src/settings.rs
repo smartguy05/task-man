@@ -4,6 +4,10 @@ use std::{fs, io, path::PathBuf};
 /// The tabs, in navigation order (Settings sits separately at the bottom).
 pub const TABS: [&str; 5] = ["Processes", "Performance", "Details", "Services", "Startup apps"];
 
+/// Details columns hidden until the user turns them on (like Windows, which also starts lean).
+/// Every visible column costs ~2 MB of memory and a share of the per-second repaint work.
+pub const DEFAULT_HIDDEN: [&str; 3] = ["CPU time", "Threads", "Nice"];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RefreshRate {
     Paused,
@@ -50,7 +54,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { refresh: RefreshRate::Normal, default_tab: "Performance".into(), width: 1100, height: 720, details_hidden: Vec::new() }
+        Self { refresh: RefreshRate::Normal, default_tab: "Performance".into(), width: 1100, height: 720, details_hidden: DEFAULT_HIDDEN.iter().map(|c| c.to_string()).collect() }
     }
 }
 
@@ -119,6 +123,17 @@ mod tests {
         assert_eq!(Settings::parse("garbage\n=\nrefresh=turbo\ndefault_tab=nowhere\nwidth=abc\nunknown=1\n"), Settings::default());
         let s = Settings::parse("refresh=PAUSED\ndefault_tab=serv\nwidth=99999\nheight=1\n");
         assert_eq!((s.refresh, s.default_tab.as_str(), s.width, s.height), (RefreshRate::Paused, "Services", 10000, 400));
+    }
+
+    #[test]
+    fn leaner_columns_by_default_but_an_explicit_choice_wins() {
+        // nothing saved yet -> the lean default
+        assert_eq!(Settings::parse("refresh=normal\n").details_hidden, ["CPU time", "Threads", "Nice"]);
+        // the user turned everything on (the key is written, empty) -> keep it that way
+        assert!(Settings::parse("details_hidden=\n").details_hidden.is_empty());
+        // and a saved choice round-trips exactly
+        let s = Settings { details_hidden: vec!["GPU".into()], ..Default::default() };
+        assert_eq!(Settings::parse(&s.render()).details_hidden, ["GPU"]);
     }
 
     #[test]
