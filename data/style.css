@@ -1,0 +1,28 @@
+/* Win11 Task Manager look: Mica-like surfaces, rounded cards, nav rail. */
+.nav-rail { background: alpha(@window_bg_color, 0.6); padding: 6px; min-width: 56px; }
+.nav-rail row { border-radius: 6px; margin: 2px 0; padding: 8px 10px; }
+.nav-rail row:selected { background: alpha(@accent_bg_color, 0.18); }
+.card-win11 { background: @card_bg_color; border-radius: 8px; padding: 12px; border: 1px solid alpha(@borders, 0.6); }
+.page-title { font-size: 20pt; font-weight: 600; }
+.big-number { font-size: 22pt; font-weight: 300; }
+.dim { opacity: 0.65; }
+.graph { border-radius: 2px; }
+
+/* Heat-map cells (Win11 uses an amber ramp that deepens with load). */
+.heat-0 { background: transparent; }
+.heat-1 { background: alpha(#f5b700, 0.12); }
+.heat-2 { background: alpha(#f5a000, 0.25); }
+.heat-3 { background: alpha(#f58300, 0.40); }
+.heat-4 { background: alpha(#e85d00, 0.55); }
+.proc-cell { padding: 6px 10px; }
+.num { font-feature-settings: "tnum"; }
+columnview.proc-view > listview > row { min-height: 34px; }
+.section-title { font-weight: 700; }
+
+/* Performance tab */
+.perf-side { padding: 6px; background: alpha(@window_bg_color, 0.6); }
+.perf-side row { border-radius: 8px; padding: 8px; margin: 2px 0; }
+.perf-side row:selected { background: alpha(@accent_bg_color, 0.18); }
+.side-title { font-weight: 600; }
+.stat-caption { font-size: 9pt; }
+.stat-value { font-size: 20pt; font-weight: 300; }

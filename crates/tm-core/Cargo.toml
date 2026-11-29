@@ -1,0 +1,9 @@
+[package]
+name = "tm-core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+libc = "0.2"
+zbus = "5"

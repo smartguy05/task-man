@@ -1,0 +1,228 @@
+//! Shared table machinery: row model, stable GObject nodes, heat-map cells
+//! and sortable columns, used by both the Processes tree and the Details list.
+use adw::prelude::*;
+use gtk::{gio, glib};
+use std::{
+    cell::{Cell, RefCell},
+    cmp::Ordering,
+    rc::Rc,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Kind {
+    #[default]
+    Leaf,
+    Group,
+    Section,
+}
+
+/// What a tree row displays. Section/Group rows hold aggregates of their children.
+#[derive(Clone, Default)]
+pub struct Row {
+    pub kind: Kind,
+    pub id: String,
+    pub section: u8,
+    pub name: String,
+    pub pid: u32,
+    pub cpu: f64,
+    pub rss_kib: u64,
+    pub io_bps: f64,
+    pub threads: u32,
+    pub cmdline: String,
+    pub icon: Option<gio::Icon>,
+    // Details-tab fields.
+    pub state: char,
+    pub user: String,
+    pub cpu_secs: f64,
+    pub nice: i64,
+    // Services-tab fields.
+    pub desc: String,
+    pub status: String,
+    pub startup: String,
+    pub active: bool,
+}
+
+mod node {
+    use super::*;
+    use gtk::subclass::prelude::*;
+    use std::sync::OnceLock;
+
+    mod imp {
+        use super::*;
+        #[derive(Default)]
+        pub struct Node {
+            pub row: RefCell<Row>,
+            pub children: RefCell<Option<gio::ListStore>>,
+        }
+        #[glib::object_subclass]
+        impl ObjectSubclass for Node {
+            const NAME: &'static str = "TmNode";
+            type Type = super::Node;
+        }
+        impl ObjectImpl for Node {
+            fn signals() -> &'static [glib::subclass::Signal] {
+                static S: OnceLock<Vec<glib::subclass::Signal>> = OnceLock::new();
+                S.get_or_init(|| vec![glib::subclass::Signal::builder("changed").build()])
+            }
+        }
+    }
+
+    glib::wrapper! { pub struct Node(ObjectSubclass<imp::Node>); }
+
+    impl Node {
+        pub fn new(row: Row) -> Self {
+            let n: Self = glib::Object::new();
+            if row.kind != Kind::Leaf {
+                *n.imp().children.borrow_mut() = Some(gio::ListStore::new::<Node>());
+            }
+            *n.imp().row.borrow_mut() = row;
+            n
+        }
+        pub fn row(&self) -> std::cell::Ref<'_, Row> {
+            self.imp().row.borrow()
+        }
+        pub fn children(&self) -> Option<gio::ListStore> {
+            self.imp().children.borrow().clone()
+        }
+        /// Mutate the row in place and notify bound cells.
+        pub fn update(&self, f: impl FnOnce(&mut Row)) {
+            f(&mut self.imp().row.borrow_mut());
+            self.emit_by_name::<()>("changed", &[]);
+        }
+    }
+}
+pub use node::Node;
+
+pub fn node_of(o: &glib::Object) -> &Node {
+    o.downcast_ref::<Node>().expect("Node")
+}
+
+pub fn heat_class(frac: f64) -> &'static str {
+    match frac {
+        f if f < 0.005 => "heat-0",
+        f if f < 0.05 => "heat-1",
+        f if f < 0.20 => "heat-2",
+        f if f < 0.50 => "heat-3",
+        _ => "heat-4",
+    }
+}
+pub const HEAT: [&str; 5] = ["heat-0", "heat-1", "heat-2", "heat-3", "heat-4"];
+
+/// Case-insensitive comparison without allocating (used on every sort tie).
+pub fn cmp_ci(a: &str, b: &str) -> Ordering {
+    a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase))
+}
+
+pub fn f64_cmp(a: f64, b: f64) -> Ordering {
+    a.partial_cmp(&b).unwrap_or(Ordering::Equal)
+}
+
+pub struct Col {
+    pub title: &'static str,
+    pub width: i32,
+    pub numeric: bool,
+    pub tree: bool,
+    pub text: Box<dyn Fn(&Row) -> String>,
+    pub heat: Box<dyn Fn(&Row) -> Option<f64>>,
+    pub cmp: Box<dyn Fn(&Row, &Row) -> Ordering>,
+}
+
+/// The node behind a ListItem. In a tree the item is a `TreeListRow` wrapping the
+/// node (returned too, for the expander); in a flat list the item is the node itself.
+pub fn list_node(li: &gtk::ListItem) -> Option<(Option<gtk::TreeListRow>, Node)> {
+    let item = li.item()?;
+    match item.downcast_ref::<gtk::TreeListRow>() {
+        Some(row) => Some((Some(row.clone()), row.item().and_downcast::<Node>()?)),
+        None => Some((None, item.downcast::<Node>().ok()?)),
+    }
+}
+
+pub fn add_column(view: &gtk::ColumnView, col: Col, descending: Rc<Cell<bool>>) {
+    let Col { title, width, numeric, tree, text, heat, cmp } = col;
+    let (text, heat) = (Rc::new(text), Rc::new(heat));
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(move |_, li| {
+        let li = li.downcast_ref::<gtk::ListItem>().unwrap();
+        let label = gtk::Label::builder().xalign(if numeric { 1.0 } else { 0.0 })
+            .ellipsize(gtk::pango::EllipsizeMode::End).hexpand(true).build();
+        label.add_css_class("proc-cell");
+        if numeric { label.add_css_class("num"); }
+        if tree {
+            let icon = gtk::Image::builder().pixel_size(20).build();
+            icon.set_margin_start(6);
+            let b = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            b.append(&icon);
+            b.append(&label);
+            let exp = gtk::TreeExpander::new();
+            exp.set_child(Some(&b));
+            li.set_child(Some(&exp));
+        } else {
+            li.set_child(Some(&label));
+        }
+    });
+    factory.connect_bind(move |_, li| {
+        let li = li.downcast_ref::<gtk::ListItem>().unwrap();
+        let Some((trow, node)) = list_node(li) else { return };
+        let (label, icon) = if tree {
+            let exp = li.child().and_downcast::<gtk::TreeExpander>().unwrap();
+            exp.set_list_row(trow.as_ref());
+            let b = exp.child().and_downcast::<gtk::Box>().unwrap();
+            (b.last_child().and_downcast::<gtk::Label>().unwrap(), b.first_child().and_downcast::<gtk::Image>())
+        } else {
+            (li.child().and_downcast::<gtk::Label>().unwrap(), None)
+        };
+        let (text, heat) = (text.clone(), heat.clone());
+        let refresh = move |n: &Node| {
+            let r = n.row();
+            let is_section = r.kind == Kind::Section;
+            let shown = if is_section && !tree { String::new() } else { text(&r) };
+            // Only touch the widget when something changed: every property write can
+            // invalidate layout/style, and most cells are unchanged between ticks.
+            if label.text() != shown { label.set_text(&shown); }
+            let want = if is_section { None } else { heat(&r).map(heat_class) };
+            for c in HEAT {
+                let has = label.has_css_class(c);
+                if Some(c) == want { if !has { label.add_css_class(c); } } else if has { label.remove_css_class(c); }
+            }
+            if label.has_css_class("section-title") != is_section {
+                if is_section { label.add_css_class("section-title"); } else { label.remove_css_class("section-title"); }
+            }
+            if let Some(img) = &icon {
+                match &r.icon {
+                    Some(i) => { img.set_from_gicon(i); img.set_visible(true); }
+                    None => img.set_visible(false),
+                }
+            }
+        };
+        refresh(&node);
+        let id = node.connect_local("changed", false, move |args| {
+            refresh(node_of(&args[0].get::<glib::Object>().unwrap()));
+            None
+        });
+        // SAFETY: the key is private to this factory and always holds a SignalHandlerId.
+        unsafe { li.set_data("changed-handler", id) };
+    });
+    factory.connect_unbind(move |_, li| {
+        let li = li.downcast_ref::<gtk::ListItem>().unwrap();
+        // SAFETY: matches the set_data in bind (same type).
+        let id = unsafe { li.steal_data::<glib::SignalHandlerId>("changed-handler") };
+        if let (Some(id), Some((_, node))) = (id, list_node(li)) { node.disconnect(id); }
+        if tree { if let Some(e) = li.child().and_downcast::<gtk::TreeExpander>() { e.set_list_row(None); } }
+    });
+    let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
+    column.set_fixed_width(width);
+    column.set_resizable(true);
+    column.set_expand(width == 0);
+    column.set_sorter(Some(&gtk::CustomSorter::new(move |a, b| {
+        let (ra, rb) = (node_of(a).row(), node_of(b).row());
+        if ra.kind == Kind::Section || rb.kind == Kind::Section {
+            // Sections keep a fixed order whatever the sort direction
+            // (the column sorter inverts the result when descending).
+            let o = ra.section.cmp(&rb.section);
+            return if descending.get() { o.reverse() } else { o }.into();
+        }
+        cmp(&ra, &rb).then_with(|| cmp_ci(&ra.name, &rb.name)).then_with(|| ra.pid.cmp(&rb.pid)).into()
+    })));
+    view.append_column(&column);
+}
+

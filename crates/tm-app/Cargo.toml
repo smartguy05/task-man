@@ -1,0 +1,16 @@
+[package]
+name = "tm-app"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "task-man"
+path = "src/main.rs"
+
+[dependencies]
+tm-core = { path = "../tm-core" }
+libc = "0.2"
+async-channel = "2"
+gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
+adw = { package = "libadwaita", version = "0.8", features = ["v1_6"] }
