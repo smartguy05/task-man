@@ -76,3 +76,47 @@ fn refused_authorisation_blocks_the_action() {
     assert_ne!(s.stat_field(0), "Z", "process must survive a denied request");
     assert_eq!(s.stat_field(16), "0");
 }
+
+/// Waits like a user typing a password.
+struct SlowAllow(Duration);
+impl Authorizer for SlowAllow {
+    fn authorize<'a>(&'a self, _: &'a Connection, _: &'a str) -> AuthFuture<'a> {
+        let d = self.0;
+        Box::pin(async move { std::thread::sleep(d); Ok(()) })
+    }
+}
+
+#[test]
+fn a_slow_authorisation_is_not_cut_short_by_the_idle_timeout() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let helper = Helper::new(Arc::new(SlowAllow(Duration::from_millis(700))));
+    let activity = helper.activity.clone();
+    let name = format!("io.github.smartguy05.TaskMan.HelperTestslow{}", std::process::id());
+    let Ok(builder) = zbus::blocking::connection::Builder::session() else { return };
+    let Ok(_srv) = builder.name(name.as_str()).and_then(|b| b.serve_at(OBJECT_PATH, helper)).and_then(|b| b.build()) else { return };
+    let h = Elevated::connect(Blocking::session(), &name).unwrap();
+    let s = Sleeper::new();
+
+    // The real binary exits once `should_exit(30 s)`. Here the "idle timeout" is 150 ms and the
+    // request takes 700 ms, so the old watchdog (which only looked at the request's start) would
+    // have fired while the request was still waiting. Poll it for the whole duration.
+    let (finished, violated) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (a, f, v) = (activity.clone(), finished.clone(), violated.clone());
+    let dog = std::thread::spawn(move || {
+        while !f.load(SeqCst) {
+            if a.should_exit(Duration::from_millis(150)) && !f.load(SeqCst) { v.store(true, SeqCst); }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let started = std::time::Instant::now();
+    let r = h.apply(s.pid(), s.start(), &Op::Nice(2));
+    finished.store(true, SeqCst);
+    dog.join().unwrap();
+    r.unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(700), "the authoriser really did take its time");
+    assert_eq!(s.stat_field(16), "2", "the operation still ran after the slow authorisation");
+    assert!(!violated.load(SeqCst), "the helper would have exited while a request was waiting for authorisation");
+    // ...and once the request is done, the idle clock runs again as normal.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(activity.should_exit(Duration::from_millis(150)));
+}

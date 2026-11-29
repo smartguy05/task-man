@@ -9,8 +9,8 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex},
-    time::Instant,
+    sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tm_core::{actions::Op, elevated::{INTERFACE, POLKIT_ACTION}, process};
 use zbus::{fdo, message::Header, zvariant::Value, Connection};
@@ -64,20 +64,54 @@ impl Authorizer for Polkit {
     }
 }
 
+/// Tracks when the helper was last busy, so the binary can exit when idle.
+///
+/// A request in flight counts as busy for as long as it lasts: waiting for the user to type a
+/// password can take minutes, and exiting then would make polkit abort the authentication.
+pub struct Activity {
+    last: Mutex<Instant>,
+    in_flight: AtomicUsize,
+}
+
+impl Activity {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self { last: Mutex::new(Instant::now()), in_flight: AtomicUsize::new(0) })
+    }
+
+    /// Mark a request as started; it counts as in flight until the returned guard drops.
+    pub fn begin(self: &Arc<Self>) -> InFlight {
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        InFlight(self.clone())
+    }
+
+    /// True once nothing is in flight and nothing has happened for `idle`.
+    pub fn should_exit(&self, idle: Duration) -> bool {
+        self.in_flight.load(Ordering::SeqCst) == 0 && self.last.lock().unwrap().elapsed() > idle
+    }
+}
+
+pub struct InFlight(Arc<Activity>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        *self.0.last.lock().unwrap() = Instant::now();
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub struct Helper {
     auth: Arc<dyn Authorizer>,
-    /// Updated on every request so the binary can exit when idle.
-    pub last_activity: Arc<Mutex<Instant>>,
+    pub activity: Arc<Activity>,
     proc_root: PathBuf,
 }
 
 impl Helper {
     pub fn new(auth: Arc<dyn Authorizer>) -> Self {
-        Self { auth, last_activity: Arc::new(Mutex::new(Instant::now())), proc_root: PathBuf::from("/proc") }
+        Self { auth, activity: Activity::new(), proc_root: PathBuf::from("/proc") }
     }
 
     async fn run(&self, hdr: &Header<'_>, conn: &Connection, pid: u32, start_time: u64, op: Op) -> fdo::Result<()> {
-        *self.last_activity.lock().unwrap() = Instant::now();
+        let _busy = self.activity.begin();
         let own = std::process::id();
         // Cheap checks first, so junk never triggers a password prompt.
         validate_op(&op).map_err(fdo::Error::InvalidArgs)?;
@@ -87,7 +121,6 @@ impl Helper {
         // The user may have spent a while at the password dialog: re-verify before acting.
         validate_target(&self.proc_root, pid, start_time, own).map_err(fdo::Error::InvalidArgs)?;
         op.apply(pid).map_err(|e| fdo::Error::Failed(e.to_string()))?;
-        *self.last_activity.lock().unwrap() = Instant::now();
         Ok(())
     }
 }
@@ -114,6 +147,20 @@ pub const WIRE_INTERFACE: &str = INTERFACE;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_in_flight_keeps_the_helper_alive() {
+        let a = Activity::new();
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(a.should_exit(Duration::from_millis(10)), "idle and nothing in flight: may exit");
+        let busy = a.begin();
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!a.should_exit(Duration::from_millis(10)), "must not exit while a request waits (e.g. for a password)");
+        drop(busy);
+        assert!(!a.should_exit(Duration::from_millis(10)), "just finished: the idle clock restarts");
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(a.should_exit(Duration::from_millis(10)));
+    }
 
     #[test]
     fn op_validation() {
