@@ -84,6 +84,10 @@ fn app_id_from_unit(unit: &str) -> Option<String> {
 /// Friendly label for a unit: `docker-<64 hex>.scope` -> `Docker container 92a9fe33b9e0`.
 fn unit_label(unit: &str) -> String {
     let base = unescape(strip_unit_ext(unit));
+    // `system-cups.slice` is the slice for the cups services, not a thing called "system-cups".
+    if unit.ends_with(".slice") {
+        if let Some(rest) = base.strip_prefix("system-").filter(|r| !r.is_empty()) { return rest.to_string(); }
+    }
     if let Some(id) = base.strip_prefix("docker-") {
         if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return format!("Docker container {}", &id[..12]);
@@ -196,6 +200,15 @@ mod tests {
         let r = c(&format!("/system.slice/docker-{id}.scope"));
         assert_eq!(r.label, "Docker container 92a9fe33b9e0");
         assert!(r.key.contains(id)); // key stays unique
+    }
+
+    #[test]
+    fn slice_labels_drop_the_system_prefix() {
+        let r = c("/system.slice/system-cups.slice/cups.service");
+        assert_eq!((r.section, r.label.as_str()), (Section::System, "cups"));
+        assert_eq!(c("/system.slice/system-getty.slice/getty@tty1.service").label, "getty");
+        // a plain service that merely starts with "system-" keeps its name
+        assert_eq!(c("/system.slice/system-foo.service").label, "system-foo");
     }
 
     #[test]

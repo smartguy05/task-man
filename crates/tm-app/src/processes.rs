@@ -17,6 +17,7 @@ use tm_core::{
 };
 
 use crate::fmt::bytes as human_bytes;
+use crate::procops::{ProcActions, Targets};
 use crate::table::*;
 
 fn matches(n: &Node, q: &str) -> bool {
@@ -34,17 +35,19 @@ fn matches(n: &Node, q: &str) -> bool {
 }
 
 /// Make `store` contain exactly the `desired` nodes (by id), touching nothing else.
-fn sync(store: &gio::ListStore, desired: &[Node]) {
+fn sync(store: &gio::ListStore, desired: &[Node]) -> bool {
+    let mut changed = false;
     let want: HashSet<String> = desired.iter().map(|n| n.row().id.clone()).collect();
     let mut have = HashSet::new();
     let mut i = store.n_items();
     while i > 0 {
         i -= 1;
         let id = store.item(i).and_downcast::<Node>().map(|n| n.row().id.clone()).unwrap_or_default();
-        if !want.contains(&id) || !have.insert(id) { store.remove(i); }
+        if !want.contains(&id) || !have.insert(id) { store.remove(i); changed = true; }
     }
     let missing: Vec<Node> = desired.iter().filter(|n| !have.contains(&n.row().id)).cloned().collect();
-    if !missing.is_empty() { store.extend_from_slice(&missing); }
+    if !missing.is_empty() { store.extend_from_slice(&missing); changed = true; }
+    changed
 }
 
 type AppInfo = (String, Option<gio::Icon>);
@@ -60,10 +63,15 @@ pub struct ProcessesPage {
     filter: gtk::CustomFilter,
     search: gtk::SearchEntry,
     selection: gtk::SingleSelection,
+    actions: ProcActions,
+}
+
+fn selected_node(s: &gtk::SingleSelection) -> Option<Node> {
+    s.selected_item().and_downcast::<gtk::TreeListRow>().and_then(|r| r.item()).and_downcast::<Node>()
 }
 
 impl ProcessesPage {
-    pub fn new(mem_total_kib: u64) -> Self {
+    pub fn new(mem_total_kib: u64, cpu_count: usize) -> Self {
         let mem_total = mem_total_kib.max(1) as f64;
         let sections: Vec<Node> = Section::ALL.iter().map(|s| Node::new(Row {
             kind: Kind::Section, id: format!("s:{}", *s as u8), section: *s as u8, name: s.title().into(), ..Default::default()
@@ -103,6 +111,9 @@ impl ProcessesPage {
             Col { title: "CPU", width: 90, numeric: true, tree: false,
                 text: Box::new(|r| format!("{:.1}%", r.cpu)), heat: Box::new(|r| Some(r.cpu / 100.0)),
                 cmp: Box::new(|a, b| f64_cmp(a.cpu, b.cpu)) },
+            Col { title: "GPU", width: 70, numeric: true, tree: false,
+                text: Box::new(|r| format!("{:.0}%", r.gpu)), heat: Box::new(|r| Some(r.gpu / 100.0)),
+                cmp: Box::new(|a, b| f64_cmp(a.gpu, b.gpu)) },
             Col { title: "Memory", width: 110, numeric: true, tree: false,
                 text: Box::new(|r| human_bytes(r.rss_kib as f64 * 1024.0)), heat: Box::new(move |r| Some(r.rss_kib as f64 / mem_total)),
                 cmp: Box::new(|a, b| a.rss_kib.cmp(&b.rss_kib)) },
@@ -122,13 +133,32 @@ impl ProcessesPage {
             let d = descending.clone();
             cv_sorter.connect_changed(move |s, _| d.set(s.primary_sort_order() == gtk::SortType::Descending));
         }
-        for c in cols { add_column(&view, c, descending.clone()); }
+        // Right-click: select the row under the pointer, then show the actions menu.
+        let selection_cell: Rc<RefCell<Option<gtk::SingleSelection>>> = Rc::default();
+        let popover = gtk::PopoverMenu::from_model(Some(&ProcActions::menu()));
+        popover.set_parent(&view);
+        popover.set_has_arrow(false);
+        popover.set_halign(gtk::Align::Start);
+        let context: ContextFn = {
+            let (cell, popover, view) = (selection_cell.clone(), popover.clone(), view.clone());
+            Rc::new(move |pos, cell_widget, x, y| {
+                let Some(sel) = cell.borrow().clone() else { return };
+                let node = sel.item(pos).and_downcast::<gtk::TreeListRow>().and_then(|r| r.item()).and_downcast::<Node>();
+                if node.is_none_or(|n| n.row().kind == Kind::Section) { return; }
+                sel.set_selected(pos);
+                let p = cell_widget.compute_point(&view, &gtk::graphene::Point::new(x as f32, y as f32)).unwrap_or_else(|| gtk::graphene::Point::new(x as f32, y as f32));
+                popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(p.x() as i32, p.y() as i32, 1, 1)));
+                popover.popup();
+            })
+        };
+        for c in cols { add_column_with(&view, c, descending.clone(), Some(context.clone())); }
 
         let sorter = view.sorter();
         let sorted = gtk::SortListModel::new(Some(tree), Some(gtk::TreeListRowSorter::new(sorter.clone())));
         let selection = gtk::SingleSelection::new(Some(sorted));
         selection.set_autoselect(false);
         selection.set_can_unselect(true);
+        *selection_cell.borrow_mut() = Some(selection.clone());
         view.set_model(Some(&selection));
         if let Some(col) = view.columns().item(2).and_downcast::<gtk::ColumnViewColumn>() {
             view.sort_by_column(Some(&col), gtk::SortType::Descending);
@@ -137,32 +167,10 @@ impl ProcessesPage {
         let end = gtk::Button::with_label("End task");
         end.add_css_class("destructive-action");
         end.set_sensitive(false);
-        let selected_node = |s: &gtk::SingleSelection| s.selected_item().and_downcast::<gtk::TreeListRow>().and_then(|r| r.item()).and_downcast::<Node>();
+        end.set_action_name(Some("proc.end"));
         selection.connect_selection_changed({
             let end = end.clone();
             move |s, _, _| end.set_sensitive(selected_node(s).is_some_and(|n| n.row().kind != Kind::Section))
-        });
-        let sel = selection.clone();
-        end.connect_clicked(move |b| {
-            let Some(n) = selected_node(&sel) else { return };
-            let pids: Vec<u32> = match n.row().kind {
-                Kind::Leaf => vec![n.row().pid],
-                Kind::Group => n.children().map(|c| (0..c.n_items())
-                    .filter_map(|i| c.item(i).and_downcast::<Node>().map(|x| x.row().pid)).collect()).unwrap_or_default(),
-                Kind::Section => vec![],
-            };
-            let mut first_err = None;
-            for pid in pids {
-                // SAFETY: plain kill(2); failure (e.g. EPERM) is reported to the user.
-                if unsafe { libc::kill(pid as i32, libc::SIGTERM) } != 0 && first_err.is_none() {
-                    first_err = Some(format!("PID {pid}: {}", std::io::Error::last_os_error()));
-                }
-            }
-            if let Some(msg) = first_err {
-                let dlg = adw::AlertDialog::new(Some("Couldn't end task"), Some(&msg));
-                dlg.add_response("ok", "OK");
-                dlg.present(Some(b));
-            }
         });
 
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -179,9 +187,23 @@ impl ProcessesPage {
         page.append(&scroll);
         // SAFETY: getuid has no preconditions.
         let my_uid = unsafe { libc::getuid() };
+        let selected: Targets = {
+            let sel = selection.clone();
+            Rc::new(move || match selected_node(&sel) {
+                Some(n) => match n.row().kind {
+                    Kind::Leaf => { let r = n.row(); vec![(r.pid, r.start_time)] }
+                    // An app/service group: every process in it.
+                    Kind::Group => n.children().map(|c| (0..c.n_items())
+                        .filter_map(|i| c.item(i).and_downcast::<Node>().map(|x| { let r = x.row(); (r.pid, r.start_time) })).collect()).unwrap_or_default(),
+                    Kind::Section => vec![],
+                },
+                None => vec![],
+            })
+        };
+        let actions = ProcActions::install(&page, selected, cpu_count);
         Self {
             widget: page.upcast(), sections, groups: Default::default(), leaves: Default::default(),
-            apps: Default::default(), my_uid, sorter, filter, search, selection,
+            apps: Default::default(), my_uid, sorter, filter, search, selection, actions,
         }
     }
 
@@ -202,17 +224,22 @@ impl ProcessesPage {
 
     /// Reconcile the tree with a fresh sample.
     pub fn update(&self, samples: &[ProcessSample]) {
+        self.actions.set_tree(samples);
         let selected = self.selection.selected_item().and_downcast::<gtk::TreeListRow>().and_then(|r| r.item());
 
         // 1. Bucket processes by (section, group key).
         let mut buckets: HashMap<(u8, String), (tm_core::group::Classification, Vec<&ProcessSample>)> = HashMap::new();
         for s in samples.iter() {
-            let c = classify(&s.raw.cgroup, self.my_uid);
+            let mut c = classify(&s.raw.cgroup, self.my_uid);
+            // Different app ids can be the same application (e.g. a Chrome installed two ways):
+            // group apps by their display name so they merge.
+            if let Some(id) = &c.app_id { c.key = format!("app:{}", self.app_info(id).0); }
             buckets.entry((c.section as u8, c.key.clone())).or_insert_with(|| (c, Vec::new())).1.push(s);
         }
 
         let mut leaves = self.leaves.borrow_mut();
         let mut groups = self.groups.borrow_mut();
+        let dirty = std::cell::Cell::new(false); // did anything the sort depends on change?
         let mut seen_leaves = HashSet::new();
         let mut seen_groups = HashSet::new();
         let mut top: Vec<Vec<Node>> = vec![Vec::new(); 3];
@@ -223,14 +250,16 @@ impl ProcessesPage {
             let io = s.read_bps + s.write_bps;
             let upd = |r: &mut Row| {
                 r.cpu = s.cpu_percent; r.rss_kib = s.raw.rss_kib; r.io_bps = io; r.threads = s.raw.threads;
+                r.gpu = s.gpu_percent; r.gpu_vram_kib = s.gpu_vram_kib;
                 r.section = section; r.icon = icon.clone();
                 if r.name != name { r.name = name.clone(); }
             };
             match leaves.get(&pid) {
-                Some(n) => { n.update(upd); n.clone() }
+                Some(n) => { if n.update(upd) { dirty.set(true); } n.clone() }
                 None => {
-                    let n = Node::new(Row { kind: Kind::Leaf, id: format!("p:{pid}"), pid, cmdline: s.raw.cmdline.clone(), ..Default::default() });
+                    let n = Node::new(Row { kind: Kind::Leaf, id: format!("p:{pid}"), pid, start_time: s.raw.start_time, cmdline: s.raw.cmdline.to_string(), ..Default::default() });
                     n.update(upd);
+                    dirty.set(true);
                     leaves.insert(pid, n.clone());
                     n
                 }
@@ -254,32 +283,35 @@ impl ProcessesPage {
                 let g = groups.entry(gid.clone()).or_insert_with(|| {
                     Node::new(Row { kind: Kind::Group, id: gid.clone(), section: sec, ..Default::default() })
                 }).clone();
-                let (cpu, rss, io, threads) = members.iter().fold((0.0, 0, 0.0, 0), |a, s| {
-                    (a.0 + s.cpu_percent, a.1 + s.raw.rss_kib, a.2 + s.read_bps + s.write_bps, a.3 + s.raw.threads)
+                let (cpu, rss, io, threads, gpu) = members.iter().fold((0.0, 0, 0.0, 0, 0.0), |a, s| {
+                    (a.0 + s.cpu_percent, a.1 + s.raw.rss_kib, a.2 + s.read_bps + s.write_bps, a.3 + s.raw.threads, a.4 + s.gpu_percent)
                 });
                 let label = format!("{display} ({})", members.len());
-                g.update(|r| {
+                if g.update(|r| {
                     r.cpu = cpu; r.rss_kib = rss; r.io_bps = io; r.threads = threads; r.icon = icon.clone();
+                    r.gpu = gpu.min(100.0);
                     if r.name != label { r.name = label.clone(); }
-                });
-                sync(&g.children().expect("group store"), &kids);
+                }) { dirty.set(true); }
+                if sync(&g.children().expect("group store"), &kids) { dirty.set(true); }
                 top[sec as usize].push(g);
             }
         }
 
         // 2. Section children + header counts.
         for (i, sec) in self.sections.iter().enumerate() {
-            sync(&sec.children().expect("section store"), &top[i]);
+            if sync(&sec.children().expect("section store"), &top[i]) { dirty.set(true); }
             let title = format!("{} ({})", Section::ALL[i].title(), top[i].len());
             sec.update(|r| if r.name != title { r.name = title.clone() });
         }
+        let before = (leaves.len(), groups.len());
         leaves.retain(|pid, _| seen_leaves.contains(pid));
         groups.retain(|id, _| seen_groups.contains(id));
+        if before != (leaves.len(), groups.len()) { dirty.set(true); }
         drop((leaves, groups));
 
         // 3. Re-sort (and re-filter while a search is active, as membership may change).
         if !self.search.text().is_empty() { self.filter.changed(gtk::FilterChange::Different); }
-        if let Some(s) = &self.sorter { s.changed(gtk::SorterChange::Different); }
+        if dirty.get() { if let Some(s) = &self.sorter { s.changed(gtk::SorterChange::Different); } }
 
         // 4. Keep the selection on the same node if the sort moved it.
         if let Some(sel) = selected {

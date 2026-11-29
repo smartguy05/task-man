@@ -1,5 +1,5 @@
 //! Process table sampling from `/proc/[pid]/{stat,status,io,cmdline,cgroup}`.
-use std::{collections::HashMap, fs, path::Path};
+use std::{collections::HashMap, fs, io::Read, path::{Path, PathBuf}, sync::Arc};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RawProcess {
@@ -17,8 +17,27 @@ pub struct RawProcess {
     pub uid: u32,
     pub read_bytes: u64,
     pub write_bytes: u64,
-    pub cmdline: String,
-    pub cgroup: String,
+    pub cmdline: Arc<str>,
+    pub cgroup: Arc<str>,
+}
+
+/// A process's start time (clock ticks since boot): with the pid, its identity. `None` if it is gone.
+pub fn read_start_time(root: &Path, pid: u32) -> Option<u64> {
+    parse_stat(pid, &fs::read_to_string(root.join(pid.to_string()).join("stat")).ok()?).map(|p| p.start_time)
+}
+
+/// Number of processes, without reading any of them.
+pub fn count_pids(root: &Path) -> usize {
+    fs::read_dir(root).map(|rd| rd.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok()).count()).unwrap_or(0)
+}
+
+/// Kernel scheduling entities (threads) from `/proc/loadavg`'s `running/total` field.
+pub fn thread_total() -> Option<u64> {
+    parse_loadavg_threads(&fs::read_to_string("/proc/loadavg").ok()?)
+}
+
+pub fn parse_loadavg_threads(text: &str) -> Option<u64> {
+    text.split_whitespace().nth(3)?.split_once('/')?.1.parse().ok()
 }
 
 /// Clock ticks per second (the unit of `cpu_ticks`).
@@ -40,14 +59,18 @@ pub fn parse_stat(pid: u32, text: &str) -> Option<RawProcess> {
     let open = text.find('(')?;
     let close = text.rfind(')')?;
     let name = text[open + 1..close].to_string();
-    let rest: Vec<&str> = text[close + 1..].split_whitespace().collect();
-    // rest[0]=state, [1]=ppid, [11]=utime, [12]=stime, [16]=nice, [17]=num_threads
-    let n = |i: usize| rest.get(i)?.parse::<i64>().ok();
+    // Fields after the command name: [0]=state, [1]=ppid, [11]=utime, [12]=stime,
+    // [16]=nice, [17]=num_threads, [19]=starttime, [21]=rss (pages). Fixed array: no allocation.
+    let mut rest = [""; 22];
+    let mut count = 0;
+    for (slot, tok) in rest.iter_mut().zip(text[close + 1..].split_whitespace()) { *slot = tok; count += 1; }
+    if count < rest.len() { return None; }
+    let n = |i: usize| rest[i].parse::<i64>().ok();
     Some(RawProcess {
         pid,
         ppid: n(1)? as u32,
         name,
-        state: rest.first()?.chars().next()?,
+        state: rest[0].chars().next()?,
         cpu_ticks: (n(11)? + n(12)?) as u64,
         nice: n(16)?,
         threads: n(17)? as u32,
@@ -97,8 +120,10 @@ pub fn parse_cgroup(text: &str) -> String {
 struct Static {
     start_time: u64,
     uid: u32,
-    cmdline: String,
-    cgroup: String,
+    cmdline: Arc<str>,
+    cgroup: Arc<str>,
+    /// `/proc/<pid>/io` is only readable for our own processes; don't retry the others every tick.
+    io_readable: bool,
 }
 
 /// Scans a /proc-shaped root. Per tick it reads only `stat` (+ `io` when
@@ -106,28 +131,46 @@ struct Static {
 #[derive(Default)]
 pub struct ProcessScanner {
     cache: HashMap<u32, Static>,
+    buf: String,
+    path: PathBuf,
+}
+
+/// Read a whole (small) file into `buf`, reusing its allocation.
+fn read_into(path: &Path, buf: &mut String) -> bool {
+    buf.clear();
+    fs::File::open(path).and_then(|mut f| f.read_to_string(buf)).is_ok()
 }
 
 impl ProcessScanner {
     pub fn scan(&mut self, root: &Path) -> Vec<RawProcess> {
         let Ok(rd) = fs::read_dir(root) else { return vec![] };
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = std::collections::HashSet::with_capacity(self.cache.len());
         let mut out = Vec::with_capacity(self.cache.len());
         for pid in rd.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok()) {
-            let dir = root.join(pid.to_string());
-            let Some(mut p) = fs::read_to_string(dir.join("stat")).ok().and_then(|t| parse_stat(pid, &t)) else { continue };
+            self.path.clear();
+            self.path.push(root);
+            self.path.push(pid.to_string());
+            self.path.push("stat");
+            if !read_into(&self.path, &mut self.buf) { continue; }
+            let Some(mut p) = parse_stat(pid, &self.buf) else { continue };
             let fresh = !matches!(self.cache.get(&pid), Some(c) if c.start_time == p.start_time);
             if fresh {
+                let dir = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
                 let uid = fs::read_to_string(dir.join("status")).map(|s| parse_status(&s).0).unwrap_or(0);
                 let cmdline = fs::read(dir.join("cmdline")).map(|b| parse_cmdline(&String::from_utf8_lossy(&b))).unwrap_or_default();
                 let cgroup = fs::read_to_string(dir.join("cgroup")).map(|s| parse_cgroup(&s)).unwrap_or_default();
-                self.cache.insert(pid, Static { start_time: p.start_time, uid, cmdline, cgroup });
+                self.cache.insert(pid, Static { start_time: p.start_time, uid, cmdline: cmdline.into(), cgroup: cgroup.into(), io_readable: true });
             }
-            let c = &self.cache[&pid];
+            let c = self.cache.get_mut(&pid).expect("just inserted or present");
             (p.uid, p.cmdline, p.cgroup) = (c.uid, c.cmdline.clone(), c.cgroup.clone());
-            // io is only readable for our own processes; ignore failures.
-            if let Ok(s) = fs::read_to_string(dir.join("io")) {
-                (p.read_bytes, p.write_bytes) = parse_io(&s);
+            if c.io_readable {
+                self.path.pop();
+                self.path.push("io");
+                if read_into(&self.path, &mut self.buf) {
+                    (p.read_bytes, p.write_bytes) = parse_io(&self.buf);
+                } else {
+                    c.io_readable = false;
+                }
             }
             seen.insert(pid);
             out.push(p);
@@ -146,6 +189,9 @@ pub fn read_all(root: &Path) -> Vec<RawProcess> {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ProcessSample {
     pub raw: RawProcess,
+    /// Busiest GPU engine's share of time (0..=100), own processes only.
+    pub gpu_percent: f64,
+    pub gpu_vram_kib: u64,
     /// Share of *total* machine CPU (0..=100), like Task Manager.
     pub cpu_percent: f64,
     pub read_bps: f64,
@@ -175,7 +221,7 @@ impl ProcessSampler {
                     ),
                     _ => (0.0, 0.0, 0.0),
                 };
-                ProcessSample { raw: p.clone(), cpu_percent: cpu, read_bps: r, write_bps: w }
+                ProcessSample { raw: p.clone(), cpu_percent: cpu, read_bps: r, write_bps: w, ..Default::default() }
             })
             .collect();
         self.prev = procs.into_iter().map(|p| (p.pid, p)).collect();
@@ -238,6 +284,16 @@ mod tests {
         let second = sc.scan(Path::new("/proc"));
         assert_eq!(second.iter().find(|p| p.pid == me).unwrap().cmdline, a.cmdline);
         assert!(sc.cache.contains_key(&me));
+    }
+
+    #[test]
+    fn cheap_counters() {
+        assert_eq!(parse_loadavg_threads("0.10 0.20 0.30 2/1234 5678\n"), Some(1234));
+        assert_eq!(parse_loadavg_threads("garbage"), None);
+        assert!(count_pids(Path::new("/proc")) > 0 && thread_total().unwrap() > 0);
+        let me = std::process::id();
+        assert!(read_start_time(Path::new("/proc"), me).is_some());
+        assert_eq!(read_start_time(Path::new("/proc"), u32::MAX - 1), None);
     }
 
     #[test]

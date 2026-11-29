@@ -3,10 +3,11 @@ use crate::{
     cpu::{self, CpuSnapshot},
     disk::{self, DiskCounters, DiskInfo},
     gpu::{self, GpuInfo, GpuSample},
+    gpu_proc::GpuProcScanner,
     hwmon,
     mem::{self, MemInfo},
     net::{self, IfaceStats, NetInfo},
-    process::{ProcessSample, ProcessScanner, ProcessSampler},
+    process::{self, ProcessSample, ProcessScanner, ProcessSampler},
     sysinfo::{self, CpuInfo, Psi},
 };
 use std::{collections::HashMap, path::Path, time::Instant};
@@ -59,6 +60,8 @@ pub struct Tick {
     pub process_count: usize,
     pub thread_count: u64,
     pub uptime_secs: f64,
+    /// Set when the set of disks or network interfaces changed (hot-plug): the UI should rebuild.
+    pub new_info: Option<StaticInfo>,
 }
 
 pub struct SystemSampler {
@@ -69,6 +72,10 @@ pub struct SystemSampler {
     prev_disks: HashMap<String, DiskCounters>,
     prev_nets: HashMap<String, IfaceStats>,
     last: Instant,
+    last_scan: Instant,
+    ticks: u64,
+    gpu_proc: GpuProcScanner,
+    my_uid: u32,
 }
 
 impl SystemSampler {
@@ -82,6 +89,11 @@ impl SystemSampler {
             prev_disks: HashMap::new(),
             prev_nets: HashMap::new(),
             last: Instant::now(),
+            last_scan: Instant::now(),
+            ticks: 0,
+            gpu_proc: GpuProcScanner::default(),
+            // SAFETY: getuid has no preconditions.
+            my_uid: unsafe { libc::getuid() },
         };
         s.procs.sample(s.scanner.scan(Path::new("/proc")), s.prev_cpu.total.total(), 1.0);
         s.prev_disks = Self::read_disks();
@@ -97,17 +109,36 @@ impl SystemSampler {
         net::read_net_dev().unwrap_or_default().into_iter().map(|n| (n.name.clone(), n)).collect()
     }
 
-    pub fn tick(&mut self) -> Tick {
+    /// Sample everything. Scanning every process is the expensive part, so it only
+    /// happens when `want_processes` (a process table is on screen); otherwise just
+    /// the counts are filled in, cheaply.
+    pub fn tick(&mut self, want_processes: bool) -> Tick {
+        self.ticks += 1;
         let dt = std::mem::replace(&mut self.last, Instant::now()).elapsed().as_secs_f64();
         let mut t = Tick::default();
 
         if let Ok(now) = cpu::read_snapshot() {
             t.cpu_percent = now.total.utilisation_since(&self.prev_cpu.total);
             t.per_core = now.cores.iter().zip(&self.prev_cpu.cores).map(|(n, p)| n.utilisation_since(p)).collect();
-            let raw = self.scanner.scan(Path::new("/proc"));
-            t.process_count = raw.len();
-            t.thread_count = raw.iter().map(|p| p.threads as u64).sum();
-            t.processes = self.procs.sample(raw, now.total.total(), dt);
+            if want_processes {
+                let scan_dt = std::mem::replace(&mut self.last_scan, Instant::now()).elapsed().as_secs_f64();
+                let raw = self.scanner.scan(Path::new("/proc"));
+                t.process_count = raw.len();
+                t.thread_count = raw.iter().map(|p| p.threads as u64).sum();
+                let gpu = if self.info.gpus.is_empty() { HashMap::new() } else {
+                    let ids: Vec<(u32, u64, u32)> = raw.iter().map(|p| (p.pid, p.start_time, p.uid)).collect();
+                    self.gpu_proc.scan(Path::new("/proc"), &ids, self.my_uid, scan_dt)
+                };
+                // Rates are measured over the time since the previous *scan* (which may span
+                // several ticks if no process table was visible).
+                t.processes = self.procs.sample(raw, now.total.total(), scan_dt);
+                for p in &mut t.processes {
+                    if let Some(g) = gpu.get(&p.raw.pid) { (p.gpu_percent, p.gpu_vram_kib) = (g.percent, g.vram_kib); }
+                }
+            } else {
+                t.process_count = process::count_pids(Path::new("/proc"));
+                t.thread_count = process::thread_total().unwrap_or(0);
+            }
             self.prev_cpu = now;
         }
         t.cpu_mhz = sysinfo::cpu_mhz_avg();
@@ -137,6 +168,19 @@ impl SystemSampler {
         }).collect();
         self.prev_nets = nets;
 
+        // Hot-plug: re-list disks and interfaces every few ticks (cheap sysfs reads).
+        if self.ticks % 5 == 0 {
+            let disks = disk::list_disks(Path::new("/sys/block"));
+            let nets: Vec<NetInfo> = net::read_net_dev().unwrap_or_default().into_iter().filter(|n| !net::is_virtual(&n.name))
+                .map(|n| net::iface_info(Path::new("/sys/class/net"), &n.name)).collect();
+            let names = |d: &[DiskInfo], n: &[NetInfo]| (d.iter().map(|x| x.name.clone()).collect::<Vec<_>>(), n.iter().map(|x| x.name.clone()).collect::<Vec<_>>());
+            if names(&disks, &nets) != names(&self.info.disks, &self.info.nets) {
+                self.info.disks = disks;
+                self.info.nets = nets;
+                t.new_info = Some(self.info.clone());
+            }
+        }
+
         t.gpus = self.info.gpus.iter().map(|g| GpuTick { card: g.card.clone(), s: gpu::sample(g) }).collect();
         t
     }
@@ -158,11 +202,18 @@ mod tests {
         let info = StaticInfo::gather();
         let mut s = SystemSampler::new(&info);
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let t = s.tick();
+        let t = s.tick(true);
         assert!((0.0..=100.0).contains(&t.cpu_percent));
         assert_eq!(t.per_core.len(), info.cpu.logical);
         assert!(t.per_core.iter().all(|c| (0.0..=100.0).contains(c)));
         assert!(t.process_count > 0 && t.thread_count >= t.process_count as u64);
+        assert!(!t.processes.is_empty());
+
+        // Without a process table on screen: no scan, but the counts are still right.
+        let cheap = s.tick(false);
+        assert!(cheap.processes.is_empty());
+        assert!(cheap.process_count > 0 && cheap.thread_count >= cheap.process_count as u64);
+        assert!((cheap.process_count as i64 - t.process_count as i64).abs() < 50);
         assert_eq!(t.disks.len(), info.disks.len());
         assert_eq!(t.nets.len(), info.nets.len());
         assert!(t.mem.total > 0 && t.uptime_secs > 0.0);

@@ -8,6 +8,19 @@ use std::{
     rc::Rc,
 };
 
+impl Row {
+    /// A hash of everything a cell can display, to detect "nothing changed" cheaply.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (self.kind as u8, self.section, self.pid, self.cpu.to_bits(), self.rss_kib, self.io_bps.to_bits(), self.threads).hash(&mut h);
+        (self.gpu.to_bits(), self.state, self.nice, self.cpu_secs.to_bits(), self.active, self.start_time).hash(&mut h);
+        (&self.name, &self.status, &self.startup, &self.desc, &self.user).hash(&mut h);
+        self.icon.as_ref().map(|i| glib::translate::ToGlibPtr::<*mut gio::ffi::GIcon>::to_glib_none(i).0 as usize).hash(&mut h);
+        h.finish()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Kind {
     #[default]
@@ -35,6 +48,10 @@ pub struct Row {
     pub user: String,
     pub cpu_secs: f64,
     pub nice: i64,
+    /// With `pid`, a process's identity (guards against pid reuse when acting on it).
+    pub start_time: u64,
+    pub gpu: f64,
+    pub gpu_vram_kib: u64,
     // Services-tab fields.
     pub desc: String,
     pub status: String,
@@ -84,10 +101,14 @@ mod node {
         pub fn children(&self) -> Option<gio::ListStore> {
             self.imp().children.borrow().clone()
         }
-        /// Mutate the row in place and notify bound cells.
-        pub fn update(&self, f: impl FnOnce(&mut Row)) {
+        /// Mutate the row in place; notify bound cells only if something visible changed.
+        /// Returns whether it did (callers use that to skip needless re-sorting).
+        pub fn update(&self, f: impl FnOnce(&mut Row)) -> bool {
+            let before = self.imp().row.borrow().fingerprint();
             f(&mut self.imp().row.borrow_mut());
-            self.emit_by_name::<()>("changed", &[]);
+            let changed = before != self.imp().row.borrow().fingerprint();
+            if changed { self.emit_by_name::<()>("changed", &[]); }
+            changed
         }
     }
 }
@@ -137,7 +158,14 @@ pub fn list_node(li: &gtk::ListItem) -> Option<(Option<gtk::TreeListRow>, Node)>
     }
 }
 
+/// Called on right-click with the row's position and the click point (in the cell's coordinates).
+pub type ContextFn = Rc<dyn Fn(u32, &gtk::Widget, f64, f64)>;
+
 pub fn add_column(view: &gtk::ColumnView, col: Col, descending: Rc<Cell<bool>>) {
+    add_column_with(view, col, descending, None);
+}
+
+pub fn add_column_with(view: &gtk::ColumnView, col: Col, descending: Rc<Cell<bool>>, context: Option<ContextFn>) {
     let Col { title, width, numeric, tree, text, heat, cmp } = col;
     let (text, heat) = (Rc::new(text), Rc::new(heat));
     let factory = gtk::SignalListItemFactory::new();
@@ -158,6 +186,12 @@ pub fn add_column(view: &gtk::ColumnView, col: Col, descending: Rc<Cell<bool>>) 
             li.set_child(Some(&exp));
         } else {
             li.set_child(Some(&label));
+        }
+        if let (Some(cb), Some(child)) = (&context, li.child()) {
+            let click = gtk::GestureClick::builder().button(3).build();
+            let (cb, li, w) = (cb.clone(), li.clone(), child.clone());
+            click.connect_pressed(move |_, _, x, y| cb(li.position(), &w, x, y));
+            child.add_controller(click);
         }
     });
     factory.connect_bind(move |_, li| {

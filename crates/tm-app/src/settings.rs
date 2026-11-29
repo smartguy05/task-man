@@ -1,0 +1,132 @@
+//! User settings, stored as a tiny `key=value` file in `$XDG_CONFIG_HOME/task-man/`.
+use std::{fs, io, path::PathBuf};
+
+/// The tabs, in navigation order (Settings sits separately at the bottom).
+pub const TABS: [&str; 5] = ["Processes", "Performance", "Details", "Services", "Startup apps"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RefreshRate {
+    Paused,
+    Low,
+    Normal,
+    High,
+}
+
+impl RefreshRate {
+    pub const ALL: [RefreshRate; 4] = [RefreshRate::Paused, RefreshRate::Low, RefreshRate::Normal, RefreshRate::High];
+
+    /// How often the process lists refresh; 0 = never (until you switch to them again).
+    pub fn millis(self) -> u64 {
+        match self { RefreshRate::Paused => 0, RefreshRate::Low => 4000, RefreshRate::Normal => 1000, RefreshRate::High => 500 }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            RefreshRate::Paused => "Paused",
+            RefreshRate::Low => "Low (every 4 seconds)",
+            RefreshRate::Normal => "Normal (every second)",
+            RefreshRate::High => "High (twice a second)",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self { RefreshRate::Paused => "paused", RefreshRate::Low => "low", RefreshRate::Normal => "normal", RefreshRate::High => "high" }
+    }
+    fn from_key(k: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.key() == k.trim().to_lowercase())
+    }
+    pub fn index(self) -> u32 {
+        Self::ALL.iter().position(|r| *r == self).unwrap_or(2) as u32
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub refresh: RefreshRate,
+    pub default_tab: String,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { refresh: RefreshRate::Normal, default_tab: "Performance".into(), width: 1100, height: 720 }
+    }
+}
+
+pub fn tab_index(name: &str) -> Option<usize> {
+    TABS.iter().position(|t| t.to_lowercase().starts_with(&name.to_lowercase()))
+}
+
+impl Settings {
+    /// Lenient: unknown keys and bad values fall back to defaults, never an error.
+    pub fn parse(text: &str) -> Self {
+        let mut s = Self::default();
+        for l in text.lines() {
+            let Some((k, v)) = l.split_once('=') else { continue };
+            let v = v.trim();
+            match k.trim() {
+                "refresh" => if let Some(r) = RefreshRate::from_key(v) { s.refresh = r },
+                "default_tab" => if let Some(i) = tab_index(v) { s.default_tab = TABS[i].to_string() },
+                "width" => if let Ok(w) = v.parse::<i32>() { s.width = w.clamp(500, 10000) },
+                "height" => if let Ok(h) = v.parse::<i32>() { s.height = h.clamp(400, 10000) },
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn render(&self) -> String {
+        format!("refresh={}\ndefault_tab={}\nwidth={}\nheight={}\n", self.refresh.key(), self.default_tab, self.width, self.height)
+    }
+
+    pub fn path() -> PathBuf {
+        let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))).unwrap_or_default();
+        base.join("task-man").join("settings.conf")
+    }
+
+    pub fn load() -> Self {
+        fs::read_to_string(Self::path()).map(|t| Self::parse(&t)).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let path = Self::path();
+        if let Some(dir) = path.parent() { fs::create_dir_all(dir)?; }
+        let tmp = path.with_extension("conf.tmp");
+        fs::write(&tmp, self.render())?;
+        fs::rename(tmp, path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_roundtrip() {
+        let d = Settings::default();
+        assert_eq!(Settings::parse(&d.render()), d);
+        let s = Settings { refresh: RefreshRate::High, default_tab: "Details".into(), width: 900, height: 600 };
+        assert_eq!(Settings::parse(&s.render()), s);
+    }
+
+    #[test]
+    fn parsing_is_lenient() {
+        assert_eq!(Settings::parse(""), Settings::default());
+        assert_eq!(Settings::parse("garbage\n=\nrefresh=turbo\ndefault_tab=nowhere\nwidth=abc\nunknown=1\n"), Settings::default());
+        let s = Settings::parse("refresh=PAUSED\ndefault_tab=serv\nwidth=99999\nheight=1\n");
+        assert_eq!((s.refresh, s.default_tab.as_str(), s.width, s.height), (RefreshRate::Paused, "Services", 10000, 400));
+    }
+
+    #[test]
+    fn refresh_rates() {
+        assert_eq!(RefreshRate::ALL.map(|r| r.millis()), [0, 4000, 1000, 500]);
+        for r in RefreshRate::ALL { assert_eq!(RefreshRate::ALL[r.index() as usize], r); }
+    }
+
+    #[test]
+    fn tab_lookup_by_prefix() {
+        assert_eq!(tab_index("perf"), Some(1));
+        assert_eq!(tab_index("Startup"), Some(4));
+        assert_eq!(tab_index("settings"), None);
+    }
+}

@@ -194,7 +194,7 @@ fn reconcile(store: &gio::ListStore, index: &mut HashMap<String, Node>, units: V
             r.active = u.is_running();
         };
         match index.get(&u.name) {
-            Some(n) => n.update(upd),
+            Some(n) => { n.update(upd); }
             None => {
                 let n = Node::new(Row { kind: Kind::Leaf, id: u.name.clone(), ..Default::default() });
                 n.update(upd);

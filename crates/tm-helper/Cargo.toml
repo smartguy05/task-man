@@ -1,0 +1,19 @@
+[package]
+name = "tm-helper"
+description = "Privileged helper for Task Manager: performs process operations after a polkit check"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+name = "tm_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "task-man-helper"
+path = "src/main.rs"
+
+[dependencies]
+tm-core = { path = "../tm-core" }
+zbus = "5"
+libc = "0.2"

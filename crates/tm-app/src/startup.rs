@@ -120,7 +120,7 @@ fn reconcile(store: &gio::ListStore, index: &mut HashMap<String, Node>, entries:
             r.icon = e.icon.as_deref().and_then(|i| gio::Icon::for_string(i).ok());
         };
         match index.get(&e.file) {
-            Some(n) => n.update(upd),
+            Some(n) => { n.update(upd); }
             None => {
                 let n = Node::new(Row { kind: Kind::Leaf, id: e.file.clone(), ..Default::default() });
                 n.update(upd);
