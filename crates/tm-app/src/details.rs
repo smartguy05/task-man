@@ -1,9 +1,10 @@
 //! Details tab: flat process table with per-process actions.
 use crate::fmt::bytes;
 use crate::procops::{ProcActions, Targets};
+use crate::settings::Settings;
 use crate::table::*;
 use adw::prelude::*;
-use gtk::gio;
+use gtk::{gio, glib};
 use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc};
 use tm_core::{process::{clk_tck, ProcessSample}, users::Users};
 
@@ -33,10 +34,11 @@ pub struct DetailsPage {
     tck: f64,
     sorter: Option<gtk::Sorter>,
     selection: gtk::SingleSelection,
+    view: gtk::ColumnView,
 }
 
 impl DetailsPage {
-    pub fn new(mem_total_kib: u64, cpu_count: usize) -> Self {
+    pub fn new(mem_total_kib: u64, cpu_count: usize, settings: Rc<RefCell<Settings>>) -> Self {
         let mem_total = mem_total_kib.max(1) as f64;
         let store = gio::ListStore::new::<Node>();
 
@@ -75,6 +77,28 @@ impl DetailsPage {
         let descending = sort_direction(&view);
         for c in cols { add_column(&view, c, descending.clone()); }
 
+        // ----- column chooser (the Name column always stays) -----
+        let chooser = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        chooser.set_margin_top(6); chooser.set_margin_bottom(6); chooser.set_margin_start(6); chooser.set_margin_end(6);
+        for col in view.columns().iter::<glib::Object>().filter_map(|c| c.ok()).filter_map(|c| c.downcast::<gtk::ColumnViewColumn>().ok()) {
+            let title = col.title().map(|t| t.to_string()).unwrap_or_default();
+            // The Name column can never be hidden, even if a hand-edited settings file says so.
+            col.set_visible(title == "Name" || !settings.borrow().details_hidden.contains(&title));
+            let check = gtk::CheckButton::with_label(&title);
+            check.set_active(col.is_visible());
+            if title == "Name" { check.set_sensitive(false); }
+            let settings = settings.clone();
+            check.connect_toggled(move |c| {
+                col.set_visible(c.is_active());
+                let mut s = settings.borrow_mut();
+                s.details_hidden.retain(|h| h != &title);
+                if !c.is_active() { s.details_hidden.push(title.clone()); }
+                if let Err(e) = s.save() { eprintln!("task-man: couldn't save settings: {e}"); }
+            });
+            chooser.append(&check);
+        }
+        let columns_btn = gtk::MenuButton::builder().label("Columns").popover(&gtk::Popover::builder().child(&chooser).build()).build();
+
         let sorter = view.sorter();
         let sorted = gtk::SortListModel::new(Some(filtered), sorter.clone());
         let selection = gtk::SingleSelection::new(Some(sorted));
@@ -109,12 +133,13 @@ impl DetailsPage {
         title.add_css_class("page-title");
         bar.append(&title);
         bar.append(&search);
+        bar.append(&columns_btn);
         bar.append(&more);
         bar.append(&end);
         page.append(&bar);
         page.append(&gtk::ScrolledWindow::builder().child(&view).vexpand(true).build());
 
-        Self { widget: page.upcast(), store, index: RefCell::new(HashMap::new()), actions, users: Users::load(), tck: clk_tck() as f64, sorter, selection }
+        Self { widget: page.upcast(), store, index: RefCell::new(HashMap::new()), actions, users: Users::load(), tck: clk_tck() as f64, sorter, selection, view }
     }
 
     pub fn update(&self, samples: &[ProcessSample]) {
@@ -171,5 +196,14 @@ impl DetailsPage {
             let r = n.row();
             Some((r.name.clone(), r.user.clone()))
         }).collect()
+    }
+}
+
+#[cfg(test)]
+impl DetailsPage {
+    /// Titles of the columns currently shown.
+    pub(crate) fn visible_columns(&self) -> Vec<String> {
+        self.view.columns().iter::<glib::Object>().filter_map(|c| c.ok()?.downcast::<gtk::ColumnViewColumn>().ok())
+            .filter(|c| c.is_visible()).filter_map(|c| c.title().map(|t| t.to_string())).collect()
     }
 }

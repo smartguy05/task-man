@@ -85,7 +85,7 @@ fn pages_build_the_right_tree() {
     assert!(!n.iter().any(|s| s.starts_with("Kernel threads")), "{n:?}");
 
     // ---------- Details: flat list with user names ----------
-    let d = DetailsPage::new(8_000_000, 4);
+    let d = DetailsPage::new(8_000_000, 4, Default::default());
     let flat = vec![
         proc(1, "init", "/init.scope", 0, 0.0),
         proc(2, "mine", &app("app-gnome-ida-1.scope"), u, 1.0),
@@ -97,4 +97,14 @@ fn pages_build_the_right_tree() {
     assert!(rows.iter().any(|(n, user)| n == "init" && user == "root"), "{rows:?}");
     d.update(&flat[..2]);
     assert_eq!(d.rows().len(), 2, "exited process must leave the table");
+
+    // ---------- Details: hidden columns come back hidden ----------
+    let mut s = crate::settings::Settings::default();
+    s.details_hidden = vec!["GPU".into(), "Nice".into(), "Name".into()];
+    let d2 = DetailsPage::new(8_000_000, 4, std::rc::Rc::new(std::cell::RefCell::new(s)));
+    let cols = d2.visible_columns();
+    assert!(!cols.contains(&"GPU".to_string()) && !cols.contains(&"Nice".to_string()), "{cols:?}");
+    assert!(cols.contains(&"CPU".to_string()), "other columns stay: {cols:?}");
+    assert!(cols.contains(&"Name".to_string()), "Name can never be hidden: {cols:?}");
+    assert!(DetailsPage::new(8_000_000, 4, Default::default()).visible_columns().contains(&"GPU".to_string()));
 }

@@ -44,11 +44,13 @@ pub struct Settings {
     pub default_tab: String,
     pub width: i32,
     pub height: i32,
+    /// Titles of Details columns the user hid.
+    pub details_hidden: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { refresh: RefreshRate::Normal, default_tab: "Performance".into(), width: 1100, height: 720 }
+        Self { refresh: RefreshRate::Normal, default_tab: "Performance".into(), width: 1100, height: 720, details_hidden: Vec::new() }
     }
 }
 
@@ -68,6 +70,7 @@ impl Settings {
                 "default_tab" => if let Some(i) = tab_index(v) { s.default_tab = TABS[i].to_string() },
                 "width" => if let Ok(w) = v.parse::<i32>() { s.width = w.clamp(500, 10000) },
                 "height" => if let Ok(h) = v.parse::<i32>() { s.height = h.clamp(400, 10000) },
+                "details_hidden" => s.details_hidden = v.split(',').map(str::trim).filter(|c| !c.is_empty()).map(String::from).collect(),
                 _ => {}
             }
         }
@@ -75,7 +78,8 @@ impl Settings {
     }
 
     pub fn render(&self) -> String {
-        format!("refresh={}\ndefault_tab={}\nwidth={}\nheight={}\n", self.refresh.key(), self.default_tab, self.width, self.height)
+        format!("refresh={}\ndefault_tab={}\nwidth={}\nheight={}\ndetails_hidden={}\n",
+            self.refresh.key(), self.default_tab, self.width, self.height, self.details_hidden.join(","))
     }
 
     pub fn path() -> PathBuf {
@@ -105,7 +109,7 @@ mod tests {
     fn defaults_and_roundtrip() {
         let d = Settings::default();
         assert_eq!(Settings::parse(&d.render()), d);
-        let s = Settings { refresh: RefreshRate::High, default_tab: "Details".into(), width: 900, height: 600 };
+        let s = Settings { refresh: RefreshRate::High, default_tab: "Details".into(), width: 900, height: 600, details_hidden: vec!["GPU".into(), "Nice".into()] };
         assert_eq!(Settings::parse(&s.render()), s);
     }
 
@@ -115,6 +119,12 @@ mod tests {
         assert_eq!(Settings::parse("garbage\n=\nrefresh=turbo\ndefault_tab=nowhere\nwidth=abc\nunknown=1\n"), Settings::default());
         let s = Settings::parse("refresh=PAUSED\ndefault_tab=serv\nwidth=99999\nheight=1\n");
         assert_eq!((s.refresh, s.default_tab.as_str(), s.width, s.height), (RefreshRate::Paused, "Services", 10000, 400));
+    }
+
+    #[test]
+    fn hidden_columns_parse() {
+        assert_eq!(Settings::parse("details_hidden=GPU, Nice,,Threads\n").details_hidden, ["GPU", "Nice", "Threads"]);
+        assert!(Settings::parse("details_hidden=\n").details_hidden.is_empty());
     }
 
     #[test]

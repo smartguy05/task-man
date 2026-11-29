@@ -114,7 +114,7 @@ fn build_ui(app: &adw::Application) {
     stack.add_named(&perf.borrow().widget, Some("Performance"));
     let procs_page = Rc::new(processes::ProcessesPage::new(info.mem_total_kib, info.cpu.logical));
     stack.add_named(&procs_page.widget, Some("Processes"));
-    let details_page = Rc::new(details::DetailsPage::new(info.mem_total_kib, info.cpu.logical));
+    let details_page = Rc::new(details::DetailsPage::new(info.mem_total_kib, info.cpu.logical, settings.clone()));
     stack.add_named(&details_page.widget, Some("Details"));
     stack.add_named(&services::build(), Some("Services"));
     stack.add_named(&startup::build(), Some("Startup apps"));
