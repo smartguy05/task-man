@@ -20,6 +20,9 @@ make deb                          # target/deb/task-man_<ver>_<arch>.deb
 * **The UI thread never does I/O.** `main.rs::spawn_sampler` runs `SystemSampler::tick` on a worker
   and sends it over an `async_channel`; Services runs D-Bus on its own thread; process actions that
   may open a polkit dialog run via `gio::spawn_blocking` (`procops::run_op`).
+* **Pages other than Performance are built lazily** (`main.rs::ensure_page`, called from the nav handler,
+  which `--tab` and the initial selection also go through). Performance stays eager so its graphs have
+  history. Anything that needs a page must tolerate it not existing yet (`procs_cell`/`details_cell`).
 * **Rows are stable GObjects updated in place** (`table.rs::Node`). Never rebuild a ColumnView's
   model every tick — that cost ~60 ms/tick. `Node::update` returns whether anything visible changed;
   pages only call `sorter.changed()` when something did.

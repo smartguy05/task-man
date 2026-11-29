@@ -118,13 +118,42 @@ fn build_ui(app: &adw::Application) {
     stack.add_named(&perf.borrow().widget, Some("Performance"));
     let force_on_map = { let f = ctl.force_scan.clone(); move |w: &gtk::Widget| { let f = f.clone(); w.connect_map(move |_| f.store(true, Ordering::Relaxed)); } };
     force_on_map(&perf.borrow().widget);
-    let procs_page = Rc::new(processes::ProcessesPage::new(info.mem_total_kib, info.cpu.logical));
-    stack.add_named(&procs_page.widget, Some("Processes"));
-    let details_page = Rc::new(details::DetailsPage::new(info.mem_total_kib, info.cpu.logical, settings.clone()));
-    stack.add_named(&details_page.widget, Some("Details"));
-    stack.add_named(&services::build(), Some("Services"));
-    stack.add_named(&startup::build(), Some("Startup apps"));
-    stack.add_named(&prefs::build(settings.clone(), ctl.interval_ms.clone()), Some("Settings"));
+
+    // Pages other than Performance are built the first time they are shown: each one (tables,
+    // models, menus) costs memory and start-up time, and you only ever look at one at a time.
+    // Performance stays eager so its graphs have history from the start.
+    let last: Rc<RefCell<Vec<ProcessSample>>> = Rc::default();
+    let procs_cell: Rc<RefCell<Option<Rc<processes::ProcessesPage>>>> = Rc::default();
+    let details_cell: Rc<RefCell<Option<Rc<details::DetailsPage>>>> = Rc::default();
+    let ensure_page: Rc<dyn Fn(&str)> = {
+        let (stack, settings, force, interval) = (stack.clone(), settings.clone(), ctl.force_scan.clone(), ctl.interval_ms.clone());
+        let (procs_cell, details_cell, last) = (procs_cell.clone(), details_cell.clone(), last.clone());
+        let (mem_total, cpus) = (info.mem_total_kib, info.cpu.logical);
+        Rc::new(move |name: &str| {
+            if stack.child_by_name(name).is_some() { return; }
+            match name {
+                "Processes" => {
+                    let page = Rc::new(processes::ProcessesPage::new(mem_total, cpus));
+                    stack.add_named(&page.widget, Some("Processes"));
+                    let (force, p, l) = (force.clone(), page.clone(), last.clone());
+                    // Showing a list scans at once and catches up with the latest data.
+                    page.widget.connect_map(move |_| { force.store(true, Ordering::Relaxed); p.update(&l.borrow()); });
+                    *procs_cell.borrow_mut() = Some(page);
+                }
+                "Details" => {
+                    let page = Rc::new(details::DetailsPage::new(mem_total, cpus, settings.clone()));
+                    stack.add_named(&page.widget, Some("Details"));
+                    let (force, d, l) = (force.clone(), page.clone(), last.clone());
+                    page.widget.connect_map(move |_| { force.store(true, Ordering::Relaxed); d.update(&l.borrow()); });
+                    *details_cell.borrow_mut() = Some(page);
+                }
+                "Services" => { stack.add_named(&services::build(), Some("Services")); }
+                "Startup apps" => { stack.add_named(&startup::build(), Some("Startup apps")); }
+                "Settings" => { stack.add_named(&prefs::build(settings.clone(), interval.clone()), Some("Settings")); }
+                _ => {}
+            }
+        })
+    };
 
     // Navigation rail: the tabs on top, Settings pinned at the bottom (like Windows).
     let nav = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).vexpand(true).build();
@@ -140,9 +169,10 @@ fn build_ui(app: &adw::Application) {
     bottom.add_css_class("nav-rail");
     bottom.append(&nav_row("preferences-system-symbolic", "Settings"));
     for (this, other) in [(&nav, &bottom), (&bottom, &nav)] {
-        let (stack, other) = (stack.clone(), other.clone());
+        let (stack, other, ensure) = (stack.clone(), other.clone(), ensure_page.clone());
         this.connect_row_selected(move |_, row| {
             if let Some(r) = row {
+                ensure(r.widget_name().as_str());
                 stack.set_visible_child_name(r.widget_name().as_str());
                 other.unselect_all();
             }
@@ -197,17 +227,7 @@ fn build_ui(app: &adw::Application) {
     window.present();
 
     // Process lists refresh only while visible (re-sorting ~700 rows for a hidden table
-    // is wasted work); showing one scans immediately and catches up at once.
-    let last: Rc<RefCell<Vec<ProcessSample>>> = Rc::default();
-    for page in [&procs_page.widget, &details_page.widget] {
-        let (force, p, d, l) = (ctl.force_scan.clone(), procs_page.clone(), details_page.clone(), last.clone());
-        let is_procs = page == &procs_page.widget;
-        page.connect_map(move |_| {
-            force.store(true, Ordering::Relaxed);
-            if is_procs { p.update(&l.borrow()) } else { d.update(&l.borrow()) }
-        });
-    }
-
+    // is wasted work); each page scans at once when shown (see `ensure_page`).
     let rx = spawn_sampler(info, &ctl);
     let (need, need_details) = (ctl.need_processes.clone(), ctl.need_details.clone());
     let (settings_ui, window) = (settings.clone(), window.clone());
@@ -227,12 +247,14 @@ fn build_ui(app: &adw::Application) {
             if !tick.processes.is_empty() {
                 *last.borrow_mut() = std::mem::take(&mut tick.processes);
                 let samples = last.borrow();
-                if procs_page.widget.is_mapped() { procs_page.update(&samples); }
-                if details_page.widget.is_mapped() { details_page.update(&samples); }
+                if let Some(p) = procs_cell.borrow().as_ref().filter(|p| p.widget.is_mapped()) { p.update(&samples); }
+                if let Some(d) = details_cell.borrow().as_ref().filter(|d| d.widget.is_mapped()) { d.update(&samples); }
             }
             // A list is only worth refreshing while someone can be looking at it.
             let watching = !settings_ui.borrow().pause_in_background || window.is_active();
-            need.store((procs_page.widget.is_mapped() || details_page.widget.is_mapped()) && watching, Ordering::Relaxed);
+            let showing_list = procs_cell.borrow().as_ref().is_some_and(|p| p.widget.is_mapped())
+                || details_cell.borrow().as_ref().is_some_and(|d| d.widget.is_mapped());
+            need.store(showing_list && watching, Ordering::Relaxed);
             need_details.store(perf.borrow().widget.is_mapped(), Ordering::Relaxed);
         }
     });

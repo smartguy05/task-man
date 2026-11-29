@@ -119,17 +119,19 @@ re-sorting was the dominant UI cost in controlled experiments (cells' heat-map c
 Memory, per visible tab (RSS counts ~48 MB of GTK libraries shared with every other GTK app, so
 PSS — shared pages split fairly between their users — is the honest cost):
 
-| Tab | RSS | PSS | Private |
-|---|---|---|---|
-| Performance | 70 MB | 36 MB | 31 MB |
-| Services | 82 MB | 49 MB | 43 MB |
-| Processes | 84 MB | 50 MB | 45 MB |
-| Details (default columns) | 89 MB | 56 MB | 50 MB |
+| Tab | RSS | PSS |
+|---|---|---|
+| Performance | 66 MB | 32.5 MB |
+| Services | 79 MB | 45.9 MB |
+| Processes | 83 MB | 49.5 MB |
+| Details (default columns) | 86 MB | 52.8 MB |
 
-**Why raw RSS stays above 60 MB.** Measured on the lightest tab (≈ 69 MB RSS): 11.7 MB heap, 7.7 MB `libgtk`,
+Pages other than Performance are built the first time you open them (saves 2–4 MB and start-up time).
+
+**Why raw RSS stays above 60 MB.** Measured on the lightest tab (≈ 66–69 MB RSS): 11.7 MB heap, 7.7 MB `libgtk`,
 6.8 MB the system UI font mapped for text rendering, 3.7 MB the Wayland surface buffer, and then 1–2 MB each
 across ~130 libraries. Disabling GIO's optional modules saves 1 MB and `GTK_A11Y=none` another 2 MB (at the
-cost of screen-reader support), so ≈ 67–70 MB is the floor for a GTK 4 / libadwaita app. PSS, which splits
+cost of screen-reader support), so ≈ 65–67 MB is the floor for a GTK 4 / libadwaita app. PSS, which splits
 shared pages between the programs using them, is the fair number.
 
 Every visible Details column costs about 2 MB of PSS (11 columns ≈ 60 MB), which is why CPU time,
