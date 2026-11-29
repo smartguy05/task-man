@@ -41,6 +41,9 @@ make deb                          # target/deb/task-man_<ver>_<arch>.deb
   in the single test `ui_tests::pages_build_the_right_tree`. Don't split it.
 * **A Stack child is only `is_mapped()` when it is the visible child.** With nothing selected in the
   nav ListBox, GTK selects the first row on focus — see the `start_on_settings` workaround.
+* **Default sort is Name ascending (like Windows), not CPU.** Sorting 650 rows by a flickering value made the
+  list view reprocess a huge changed range every second (Details UI 0.33 % vs 0.07 %). Tests that need a
+  CPU order call `sort_by("CPU", true)` first.
 * **Tuples hash only up to 12 elements** (`Row::fingerprint`).
 * **`GSK_RENDERER=cairo` is set in `main()`** unless the user set it (45 MB less RSS, same CPU).
 * **`--tab` is parsed by us**, so `run_with_args(&[argv0])` hides it from GApplication.

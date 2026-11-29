@@ -48,13 +48,13 @@ fn pages_build_the_right_tree() {
         proc(31, "rcu_gp", "/", 0, 0.0),
     ];
     p.update(&samples);
-    // Sections keep their fixed order; within one, rows sort by CPU (descending by default);
+    // Sections keep their fixed order; within one, rows sort by name (the Windows default);
     // multi-process groups start collapsed, a lone process is shown directly under its app name.
-    assert_eq!(names(&p), strs(&["Apps (2)", "Same App (2)", "Lonely App", "Background processes (1)", "gvfsd", "System processes (1)", "Kernel threads (2)"]));
+    assert_eq!(names(&p), strs(&["Apps (2)", "Lonely App", "Same App (2)", "Background processes (1)", "gvfsd", "System processes (1)", "Kernel threads (2)"]));
     assert_eq!(p.rows().iter().map(|r| r.0).collect::<Vec<_>>(), [0, 1, 1, 0, 1, 0, 1]);
 
     p.expand_all();
-    assert_eq!(names(&p), strs(&["Apps (2)", "Same App (2)", "same-a", "same-b", "Lonely App", "Background processes (1)", "gvfsd", "System processes (1)", "Kernel threads (2)", "kthreadd", "rcu_gp"]));
+    assert_eq!(names(&p), strs(&["Apps (2)", "Lonely App", "Same App (2)", "same-a", "same-b", "Background processes (1)", "gvfsd", "System processes (1)", "Kernel threads (2)", "kthreadd", "rcu_gp"]));
 
     // A process exits: the group dissolves into a plain row, the rest is untouched.
     samples.retain(|s| s.raw.pid != 11);
@@ -63,7 +63,13 @@ fn pages_build_the_right_tree() {
     assert!(!n.iter().any(|s| s.starts_with("Same App (")), "group should have dissolved: {n:?}");
     assert!(n.contains(&"Same App".to_string()) && n.contains(&"Lonely App".to_string()), "{n:?}");
 
-    // Values update in place and re-sort: the lonely app overtakes the other one.
+    // Sorting by CPU (descending), values update in place and rows re-sort when a value moves one:
+    // the lonely app overtakes the other one. (Order changes only for a real inversion.)
+    p.sort_by("CPU", true);
+    samples.iter_mut().find(|s| s.raw.pid == 12).unwrap().cpu_percent = 0.5;
+    p.update(&samples);
+    let before = names(&p);
+    assert!(before.iter().position(|s| s == "Same App") < before.iter().position(|s| s == "Lonely App"), "starts below: {before:?}");
     samples.iter_mut().find(|s| s.raw.pid == 12).unwrap().cpu_percent = 50.0;
     p.update(&samples);
     let n = names(&p);

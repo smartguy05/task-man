@@ -89,23 +89,25 @@ Measured on a 24-thread machine with ~650 processes, whole app (worker thread in
 settings, Cairo renderer. **CPU depends on how much changes on screen each second**, so the honest
 way to compare builds is back to back under the same load (alternating runs; load average ≈ 5):
 
-| Visible tab | Quiet desktop, 1 s refresh | With 14 CPU-fluctuating processes | Heavy load (load avg ≈ 5) |
-|---|---|---|---|
-| Performance, Startup apps, Settings | 0.4 % | ≈ 0.5–0.75 % | ≈ 0.75 % |
-| Services | ≈ 1.2 % | — | — |
-| Processes | **0.93–1.00 %** | ≈ 1.1 % | up to 1.9 % |
-| Details | 1.07–1.20 % | ≈ 1.4 % | up to 5 % |
+| Visible tab | Quiet desktop, 1 s refresh | With 14 CPU-fluctuating processes |
+|---|---|---|
+| Performance, Startup apps, Settings | 0.4 % | ≈ 0.5–0.75 % |
+| Services | ≈ 1.2 % | — |
+| Processes | **0.82–0.88 %** | 1.04 % |
+| Details | **0.80–0.85 %** | 1.12 % |
 
-The first column is the original plan's condition ("< 1 % CPU idle at 1 s refresh"): Processes meets it
-(narrowly), Details misses it by ≈ 0.1 %. Hiding Details' Command line column would save only ≈ 0.05 %
-CPU (4 MB), so it stays visible.
+The first column is the original plan's condition ("< 1 % CPU idle at 1 s refresh"), and Processes
+and Details now meet it. Two things got them there: the sampler work described below, and starting
+**sorted by name, like Windows** — a CPU-descending default made rows leap across the whole list
+whenever a process's usage flickered from 0, which was the main per-second UI cost (Details UI thread
+0.33 % → 0.07 %). Click the CPU header to find the busy processes. (Older builds under heavy load,
+load average ≈ 5, measured 2.8 % / 7 %.)
 
 **While the window is not focused the process lists pause** (Settings → "Pause lists in the background",
 on by default) and the app drops to ≈ 0.3–0.5 %; they refresh immediately when you come back.
 
 ("Quiet desktop" = nothing but the normal background apps, load average < 1. The churn column uses 14
-synthetic processes fluctuating their CPU use; "heavy load" was taken at load average ≈ 5, where earlier
-builds measured 2.8 % / 7 %.)
+synthetic processes fluctuating their CPU use.)
 
 Of that, the sampler thread is now ≈ 0.85 % on the process tabs (was 1.8 %): kernel threads are
 re-read every 5th scan, `/proc` files are re-read through kept-open handles, GPU use is measured

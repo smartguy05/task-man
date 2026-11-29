@@ -65,6 +65,8 @@ pub struct Row {
     pub gpu_vram_kib: u64,
     // Services-tab fields.
     pub desc: String,
+    /// Fingerprint at the last update (maintained by `Node`), so a refresh hashes the row once.
+    pub fp: u64,
     pub status: String,
     pub startup: String,
     pub active: bool,
@@ -104,7 +106,11 @@ mod node {
                 *n.imp().children.borrow_mut() = Some(gio::ListStore::new::<Node>());
             }
             *n.imp().row.borrow_mut() = row;
-            n.imp().row.borrow_mut().refresh_sort_key();
+            {
+                let mut r = n.imp().row.borrow_mut();
+                r.refresh_sort_key();
+                r.fp = r.fingerprint();
+            }
             n
         }
         pub fn row(&self) -> std::cell::Ref<'_, Row> {
@@ -116,13 +122,14 @@ mod node {
         /// Mutate the row in place; notify bound cells only if something visible changed.
         /// Returns whether it did (callers use that to skip needless re-sorting).
         pub fn update(&self, f: impl FnOnce(&mut Row)) -> bool {
-            let before = self.imp().row.borrow().fingerprint();
-            {
+            let changed = {
                 let mut r = self.imp().row.borrow_mut();
                 f(&mut r);
                 r.refresh_sort_key();
-            }
-            let changed = before != self.imp().row.borrow().fingerprint();
+                // One hash per refresh: compare with the fingerprint stored by the previous one.
+                let fp = r.fingerprint();
+                std::mem::replace(&mut r.fp, fp) != fp
+            };
             if changed { self.emit_by_name::<()>("changed", &[]); }
             changed
         }

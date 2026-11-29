@@ -107,8 +107,9 @@ impl DetailsPage {
         selection.set_autoselect(false);
         selection.set_can_unselect(true);
         view.set_model(Some(&selection));
-        if let Some(col) = view.columns().item(4).and_downcast::<gtk::ColumnViewColumn>() {
-            view.sort_by_column(Some(&col), gtk::SortType::Descending);
+        // Like Windows, start sorted by name (see ProcessesPage::new for why not by CPU).
+        if let Some(col) = view.columns().item(0).and_downcast::<gtk::ColumnViewColumn>() {
+            view.sort_by_column(Some(&col), gtk::SortType::Ascending);
         }
 
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);

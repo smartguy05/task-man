@@ -140,9 +140,10 @@ impl SystemSampler {
     }
 
     fn read_disks(&self) -> HashMap<String, DiskCounters> {
-        let names: Vec<String> = self.info.disks.iter().map(|d| d.name.clone()).collect();
-        std::fs::read_to_string("/proc/diskstats").map(|t| disk::parse_diskstats_for(&t, &names)).unwrap_or_default()
-            .into_iter().map(|d| (d.name.clone(), d)).collect()
+        self.info.disks.iter()
+            .filter_map(|d| disk::parse_block_stat(&d.name, &std::fs::read_to_string(format!("/sys/block/{}/stat", d.name)).ok()?))
+            .map(|c| (c.name.clone(), c))
+            .collect()
     }
     fn read_nets() -> HashMap<String, IfaceStats> {
         net::read_net_dev().unwrap_or_default().into_iter().map(|n| (n.name.clone(), n)).collect()

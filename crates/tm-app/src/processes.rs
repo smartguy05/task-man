@@ -6,6 +6,8 @@
 //! start/exit or groups form/dissolve.
 use adw::prelude::*;
 use gtk::gio;
+#[cfg(test)]
+use gtk::glib;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -66,6 +68,9 @@ pub struct ProcessesPage {
     search: gtk::SearchEntry,
     selection: gtk::SingleSelection,
     actions: ProcActions,
+    /// Only used by the UI tests (to change the sort column).
+    #[cfg_attr(not(test), allow(dead_code))]
+    view: gtk::ColumnView,
 }
 
 fn selected_node(s: &gtk::SingleSelection) -> Option<Node> {
@@ -158,8 +163,11 @@ impl ProcessesPage {
         selection.set_can_unselect(true);
         *selection_cell.borrow_mut() = Some(selection.clone());
         view.set_model(Some(&selection));
-        if let Some(col) = view.columns().item(2).and_downcast::<gtk::ColumnViewColumn>() {
-            view.sort_by_column(Some(&col), gtk::SortType::Descending);
+        // Like Windows, start sorted by name; click the CPU header to find the busy ones.
+        // (A CPU-descending default made rows leap across the whole list whenever a process's
+        // usage flickered from 0, which was the main per-second UI cost.)
+        if let Some(col) = view.columns().item(0).and_downcast::<gtk::ColumnViewColumn>() {
+            view.sort_by_column(Some(&col), gtk::SortType::Ascending);
         }
 
         let end = gtk::Button::with_label("End task");
@@ -201,7 +209,7 @@ impl ProcessesPage {
         let actions = ProcActions::install(&page, selected, cpu_count);
         Self {
             widget: page.upcast(), sections, groups: Default::default(), leaves: Default::default(),
-            apps: Default::default(), my_uid, sorter, row_sorter: row_sorter.upcast(), filter, search, selection, actions,
+            apps: Default::default(), my_uid, sorter, row_sorter: row_sorter.upcast(), filter, search, selection, actions, view,
         }
     }
 
@@ -345,6 +353,12 @@ impl ProcessesPage {
             if let Some(r) = self.selection.item(i).and_downcast::<gtk::TreeListRow>() && r.is_expandable() { r.set_expanded(true); }
             i += 1;
         }
+    }
+    /// Sort by the column with this title.
+    pub(crate) fn sort_by(&self, title: &str, descending: bool) {
+        let col = self.view.columns().iter::<glib::Object>().filter_map(|c| c.ok()?.downcast::<gtk::ColumnViewColumn>().ok())
+            .find(|c| c.title().is_some_and(|t| t == title)).expect("column");
+        self.view.sort_by_column(Some(&col), if descending { gtk::SortType::Descending } else { gtk::SortType::Ascending });
     }
     pub(crate) fn search(&self, q: &str) {
         self.search.set_text(q);
