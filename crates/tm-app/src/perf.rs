@@ -353,7 +353,7 @@ fn gpu_page(i: usize, g: &tm_core::gpu::GpuInfo, stack: &gtk::Stack, side: &gtk:
         v_pow.set_text(&x.power_w.map(|w| format!("{w:.0} W")).unwrap_or_else(|| NA.into()));
         v_sclk.set_text(&x.sclk_mhz.map(|m| format!("{m:.0} MHz")).unwrap_or_else(|| NA.into()));
         v_mclk.set_text(&x.mclk_mhz.map(|m| format!("{m:.0} MHz")).unwrap_or_else(|| NA.into()));
-        v_fan.set_text(&x.fan_rpm.map(|r| format!("{r:.0} RPM")).unwrap_or_else(|| NA.into()));
+        v_fan.set_text(&x.fan_rpm.map(|r| format!("{r:.0} RPM")).or_else(|| x.fan_percent.map(|p| format!("{p:.0}%"))).unwrap_or_else(|| NA.into()));
         v_gtt.set_text(&mem(x.gtt_used, x.gtt_total));
     }));
 }

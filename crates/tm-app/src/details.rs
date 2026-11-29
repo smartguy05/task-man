@@ -72,8 +72,8 @@ impl DetailsPage {
             flat("Nice", 70, true, Box::new(|r| r.nice.to_string()), Box::new(|_| None), Box::new(|a, b| a.nice.cmp(&b.nice))),
             flat("Command line", 0, false, Box::new(|r| r.cmdline.clone()), Box::new(|_| None), Box::new(|a, b| a.cmdline.cmp(&b.cmdline))),
         ];
-        let unused = Rc::new(std::cell::Cell::new(false)); // only tree sections need the sort direction
-        for c in cols { add_column(&view, c, unused.clone()); }
+        let descending = sort_direction(&view);
+        for c in cols { add_column(&view, c, descending.clone()); }
 
         let sorter = view.sorter();
         let sorted = gtk::SortListModel::new(Some(filtered), sorter.clone());
@@ -159,5 +159,17 @@ impl DetailsPage {
                 if let Some(p) = pos { self.selection.set_selected(p); }
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl DetailsPage {
+    /// `(name, user)` of every visible row.
+    pub(crate) fn rows(&self) -> Vec<(String, String)> {
+        (0..self.selection.n_items()).filter_map(|i| {
+            let n = self.selection.item(i).and_downcast::<Node>()?;
+            let r = n.row();
+            Some((r.name.clone(), r.user.clone()))
+        }).collect()
     }
 }

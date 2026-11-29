@@ -9,6 +9,8 @@ mod services;
 mod settings;
 mod startup;
 mod table;
+#[cfg(test)]
+mod ui_tests;
 
 use adw::prelude::*;
 use gtk::glib;

@@ -33,7 +33,11 @@ impl StaticInfo {
             mem_total_kib: mem::read_meminfo().map(|m| m.total).unwrap_or(0),
             disks: disk::list_disks(Path::new("/sys/block")),
             nets,
-            gpus: gpu::discover(Path::new("/sys/class/drm"), &gpu::load_pci_ids()),
+            gpus: {
+                let mut g = gpu::discover(Path::new("/sys/class/drm"), &gpu::load_pci_ids());
+                g.extend(gpu::nvidia::discover());
+                g
+            },
         }
     }
 }
@@ -125,7 +129,8 @@ impl SystemSampler {
                 let raw = self.scanner.scan(Path::new("/proc"));
                 t.process_count = raw.len();
                 t.thread_count = raw.iter().map(|p| p.threads as u64).sum();
-                let gpu = if self.info.gpus.is_empty() { HashMap::new() } else {
+                // Per-process GPU use comes from generic DRM fdinfo, so any DRM driver works.
+                let gpu = if !Path::new("/dev/dri").exists() { HashMap::new() } else {
                     let ids: Vec<(u32, u64, u32)> = raw.iter().map(|p| (p.pid, p.start_time, p.uid)).collect();
                     self.gpu_proc.scan(Path::new("/proc"), &ids, self.my_uid, scan_dt)
                 };

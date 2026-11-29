@@ -1,0 +1,51 @@
+# Flatpak manifest for Task Manager.
+#
+# STATUS: written but NOT built or tested (flatpak-builder wasn't available while this was
+# developed), and the runtime version below is a best guess — check `flatpak remote-ls flathub
+# --runtime | grep org.gnome.Platform` for the current one.
+#
+# IMPORTANT LIMITATION: a Flatpak runs in its own PID namespace, so inside the sandbox this
+# app can only see its *own* processes, not the whole system. A task manager is therefore
+# only useful as a .deb / native install. This manifest exists for completeness (and for
+# the Performance tab, which works inside the sandbox).
+#
+# To build offline, vendor the crates first:
+#   curl -O https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+#   python3 flatpak-cargo-generator.py ../../Cargo.lock -o cargo-sources.json
+#   flatpak-builder --user --install --force-clean build-dir io.github.smartguy05.TaskMan.yml
+app-id: io.github.smartguy05.TaskMan
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: task-man
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # systemd (Services tab): the user manager on the session bus, the system manager on the system bus
+  - --talk-name=org.freedesktop.systemd1
+  - --system-talk-name=org.freedesktop.systemd1
+  # the optional administrator helper must be installed on the *host*; the sandbox only talks to it
+  - --system-talk-name=io.github.smartguy05.TaskMan.Helper
+  # Startup apps tab
+  - --filesystem=xdg-config/autostart
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/task-man/cargo
+modules:
+  - name: task-man
+    buildsystem: simple
+    sources:
+      - type: dir
+        path: ../..
+      - cargo-sources.json
+    build-commands:
+      - cargo --offline build --release --locked -p tm-app
+      - install -Dm755 target/release/task-man /app/bin/task-man
+      - install -Dm644 data/io.github.smartguy05.TaskMan.desktop /app/share/applications/io.github.smartguy05.TaskMan.desktop
+      - install -Dm644 data/icons/hicolor/scalable/apps/io.github.smartguy05.TaskMan.svg /app/share/icons/hicolor/scalable/apps/io.github.smartguy05.TaskMan.svg
+      - install -Dm644 data/io.github.smartguy05.TaskMan.metainfo.xml /app/share/metainfo/io.github.smartguy05.TaskMan.metainfo.xml

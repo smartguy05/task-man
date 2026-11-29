@@ -158,6 +158,18 @@ pub fn list_node(li: &gtk::ListItem) -> Option<(Option<gtk::TreeListRow>, Node)>
     }
 }
 
+/// Follows the view's sort direction (true = descending). The column sorter inverts the
+/// comparator's result when descending, so comparators need this to keep some orderings
+/// (section order, alphabetical tie-breaks) stable. Call before columns are added.
+pub fn sort_direction(view: &gtk::ColumnView) -> Rc<Cell<bool>> {
+    let descending = Rc::new(Cell::new(false));
+    if let Some(s) = view.sorter().and_downcast::<gtk::ColumnViewSorter>() {
+        let d = descending.clone();
+        s.connect_changed(move |s, _| d.set(s.primary_sort_order() == gtk::SortType::Descending));
+    }
+    descending
+}
+
 /// Called on right-click with the row's position and the click point (in the cell's coordinates).
 pub type ContextFn = Rc<dyn Fn(u32, &gtk::Widget, f64, f64)>;
 
@@ -255,7 +267,9 @@ pub fn add_column_with(view: &gtk::ColumnView, col: Col, descending: Rc<Cell<boo
             let o = ra.section.cmp(&rb.section);
             return if descending.get() { o.reverse() } else { o }.into();
         }
-        cmp(&ra, &rb).then_with(|| cmp_ci(&ra.name, &rb.name)).then_with(|| ra.pid.cmp(&rb.pid)).into()
+        let tie = cmp_ci(&ra.name, &rb.name).then_with(|| ra.pid.cmp(&rb.pid));
+        // Ties stay alphabetical in both directions (the sorter will invert them when descending).
+        cmp(&ra, &rb).then(if descending.get() { tie.reverse() } else { tie }).into()
     })));
     view.append_column(&column);
 }

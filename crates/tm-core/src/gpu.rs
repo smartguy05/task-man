@@ -8,6 +8,8 @@ pub struct GpuInfo {
     pub name: String,
     pub driver: String,
     pub device_dir: PathBuf,
+    /// Set for NVIDIA GPUs, which are read through `nvidia-smi` instead of sysfs.
+    pub nvidia_index: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -19,6 +21,8 @@ pub struct GpuSample {
     pub gtt_total: Option<u64>,
     pub temp_c: Option<f64>,
     pub fan_rpm: Option<f64>,
+    /// Fan speed as a percentage (NVIDIA reports this instead of RPM).
+    pub fan_percent: Option<f64>,
     pub power_w: Option<f64>,
     pub sclk_mhz: Option<f64>,
     pub mclk_mhz: Option<f64>,
@@ -74,7 +78,7 @@ pub fn discover(drm_root: &Path, pci_ids: &str) -> Vec<GpuInfo> {
             let model = pci_device_name(pci_ids, v4, d4).map(|n| marketing_name(&n)).unwrap_or_else(|| format!("GPU {device}"));
             let name = [vendor_short(&vendor), &model].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
             let driver = fs::read_link(dev.join("driver")).ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
-            Some(GpuInfo { card, name, driver, device_dir: dev })
+            Some(GpuInfo { card, name, driver, device_dir: dev, nvidia_index: None })
         })
         .collect();
     v.sort_by(|a, b| a.card.cmp(&b.card));
@@ -82,6 +86,7 @@ pub fn discover(drm_root: &Path, pci_ids: &str) -> Vec<GpuInfo> {
 }
 
 pub fn sample(g: &GpuInfo) -> GpuSample {
+    if let Some(i) = g.nvidia_index { return nvidia::latest(i); }
     let d = &g.device_dir;
     let num = |f: &str| hwmon::read_value(d, f);
     let hw = hwmon::first_hwmon_in(&d.join("hwmon"));
@@ -94,10 +99,143 @@ pub fn sample(g: &GpuInfo) -> GpuSample {
         gtt_total: num("mem_info_gtt_total").map(|v| v as u64),
         temp_c: hv("temp1_input").map(|m| m / 1000.0),
         fan_rpm: hv("fan1_input"),
+        fan_percent: None,
         // power1_average is in microwatts; some boards only expose power1_input.
         power_w: hv("power1_average").or_else(|| hv("power1_input")).map(|u| u / 1e6),
         sclk_mhz: hv("freq1_input").map(|hz| hz / 1e6),
         mclk_mhz: hv("freq2_input").map(|hz| hz / 1e6),
+    }
+}
+
+/// NVIDIA support through a long-running `nvidia-smi --loop-ms` child.
+///
+/// NOT verified on real NVIDIA hardware (none was available during development): the CSV
+/// parsing is unit-tested against nvidia-smi's documented output format only.
+pub mod nvidia {
+    use super::{GpuInfo, GpuSample};
+    use std::{
+        collections::HashMap,
+        io::{BufRead, BufReader},
+        path::PathBuf,
+        process::{Command, Stdio},
+        sync::{Mutex, OnceLock},
+    };
+
+    static LATEST: OnceLock<Mutex<HashMap<u32, GpuSample>>> = OnceLock::new();
+
+    fn store() -> &'static Mutex<HashMap<u32, GpuSample>> {
+        LATEST.get_or_init(Default::default)
+    }
+
+    pub fn latest(index: u32) -> GpuSample {
+        store().lock().map(|m| m.get(&index).cloned().unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// "[N/A]" / "[Not Supported]" / empty -> None.
+    fn num(f: &str) -> Option<f64> {
+        f.trim().parse().ok()
+    }
+
+    /// One CSV line of: index, utilization.gpu, memory.used, memory.total, temperature.gpu,
+    /// fan.speed, power.draw, clocks.gr, clocks.mem (units stripped; memory in MiB).
+    pub fn parse_sample_line(line: &str) -> Option<(u32, GpuSample)> {
+        let f: Vec<&str> = line.split(',').collect();
+        if f.len() < 9 { return None; }
+        let mib = |v: Option<f64>| v.map(|m| (m * 1024.0 * 1024.0) as u64);
+        Some((f[0].trim().parse().ok()?, GpuSample {
+            busy_percent: num(f[1]),
+            vram_used: mib(num(f[2])),
+            vram_total: mib(num(f[3])),
+            temp_c: num(f[4]),
+            fan_percent: num(f[5]),
+            power_w: num(f[6]),
+            sclk_mhz: num(f[7]),
+            mclk_mhz: num(f[8]),
+            ..Default::default()
+        }))
+    }
+
+    /// `index, name` lines.
+    pub fn parse_names(text: &str) -> Vec<(u32, String)> {
+        text.lines().filter_map(|l| {
+            let (i, n) = l.split_once(',')?;
+            Some((i.trim().parse().ok()?, n.trim().to_string()))
+        }).filter(|(_, n)| !n.is_empty()).collect()
+    }
+
+    /// Find NVIDIA GPUs and start the background monitor. Empty if `nvidia-smi` is absent.
+    pub fn discover() -> Vec<GpuInfo> {
+        let Ok(out) = Command::new("nvidia-smi").args(["--query-gpu=index,name", "--format=csv,noheader"])
+            .stderr(Stdio::null()).output() else { return vec![] };
+        if !out.status.success() { return vec![]; }
+        let gpus = parse_names(&String::from_utf8_lossy(&out.stdout));
+        if gpus.is_empty() { return vec![]; }
+        start_monitor();
+        gpus.into_iter().map(|(i, name)| GpuInfo {
+            card: format!("nvidia{i}"), name: format!("NVIDIA {}", name.trim_start_matches("NVIDIA ")),
+            driver: "nvidia".into(), device_dir: PathBuf::new(), nvidia_index: Some(i),
+        }).collect()
+    }
+
+    fn start_monitor() {
+        let child = Command::new("nvidia-smi")
+            .args(["--query-gpu=index,utilization.gpu,memory.used,memory.total,temperature.gpu,fan.speed,power.draw,clocks.gr,clocks.mem",
+                   "--format=csv,noheader,nounits", "--loop-ms=1000"])
+            .stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null()).spawn();
+        let Ok(mut child) = child else { return };
+        let Some(stdout) = child.stdout.take() else { return };
+        // The thread owns the child: when the app exits, nvidia-smi gets a broken pipe and stops.
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some((i, s)) = parse_sample_line(&line) {
+                    if let Ok(mut m) = store().lock() { m.insert(i, s); }
+                }
+            }
+            let _ = child.wait();
+        });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn parses_a_normal_line() {
+            let (i, s) = parse_sample_line("0, 37, 1024, 8192, 52, 45, 120.50, 1800, 7000").unwrap();
+            assert_eq!(i, 0);
+            assert_eq!(s.busy_percent, Some(37.0));
+            assert_eq!(s.vram_used, Some(1024 * 1024 * 1024));
+            assert_eq!(s.vram_total, Some(8192 * 1024 * 1024));
+            assert_eq!((s.temp_c, s.fan_percent, s.power_w), (Some(52.0), Some(45.0), Some(120.5)));
+            assert_eq!((s.sclk_mhz, s.mclk_mhz, s.fan_rpm), (Some(1800.0), Some(7000.0), None));
+        }
+
+        #[test]
+        fn unsupported_fields_become_none() {
+            let (i, s) = parse_sample_line("1, 5, 100, 4096, 40, [N/A], [Not Supported], 300, 405").unwrap();
+            assert_eq!((i, s.fan_percent, s.power_w, s.busy_percent), (1, None, None, Some(5.0)));
+        }
+
+        #[test]
+        fn rejects_garbage() {
+            assert!(parse_sample_line("").is_none());
+            assert!(parse_sample_line("x, 1, 2, 3, 4, 5, 6, 7, 8").is_none());
+            assert!(parse_sample_line("0, 1, 2").is_none());
+        }
+
+        #[test]
+        fn names() {
+            assert_eq!(parse_names("0, NVIDIA GeForce RTX 3080
+1, Tesla T4
+bad
+"), vec![(0, "NVIDIA GeForce RTX 3080".into()), (1, "Tesla T4".into())]);
+        }
+
+        #[test]
+        fn absent_driver_yields_no_gpus() {
+            // Where nvidia-smi isn't installed this must be empty, never an error.
+            if std::process::Command::new("nvidia-smi").output().is_err() { assert!(discover().is_empty()); }
+        }
     }
 }
 

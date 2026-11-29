@@ -1,0 +1,32 @@
+[Desktop Entry]
+Type=Application
+Name=Task Manager
+GenericName=System Monitor
+Comment=Monitor and manage processes, performance, services and startup apps
+Exec=task-man
+Icon=io.github.smartguy05.TaskMan
+Terminal=false
+StartupNotify=true
+Categories=System;Monitor;GTK;
+Keywords=process;processes;performance;cpu;memory;gpu;kill;services;startup;task;
+Actions=Processes;Performance;Details;Services;Startup;
+
+[Desktop Action Processes]
+Name=Processes
+Exec=task-man --tab processes
+
+[Desktop Action Performance]
+Name=Performance
+Exec=task-man --tab performance
+
+[Desktop Action Details]
+Name=Details
+Exec=task-man --tab details
+
+[Desktop Action Services]
+Name=Services
+Exec=task-man --tab services
+
+[Desktop Action Startup]
+Name=Startup apps
+Exec=task-man --tab startup

@@ -65,14 +65,14 @@ pub fn build() -> gtk::Widget {
     let col = |title, width, numeric, text: Box<dyn Fn(&Row) -> String>, cmp: Box<dyn Fn(&Row, &Row) -> std::cmp::Ordering>| {
         Col { title, width, numeric, tree: false, text, heat: Box::new(|_| None), cmp }
     };
-    let unused = Rc::new(Cell::new(false));
+    let descending = sort_direction(&view);
     for c in [
         col("Name", 260, false, Box::new(|r| r.name.clone()), Box::new(|a, b| cmp_ci(&a.name, &b.name))),
         col("PID", 80, true, Box::new(|r| if r.pid == 0 { String::new() } else { r.pid.to_string() }), Box::new(|a, b| a.pid.cmp(&b.pid))),
         col("Status", 100, false, Box::new(|r| r.status.clone()), Box::new(|a, b| a.status.cmp(&b.status))),
         col("Startup", 100, false, Box::new(|r| r.startup.clone()), Box::new(|a, b| a.startup.cmp(&b.startup))),
         col("Description", 0, false, Box::new(|r| r.desc.clone()), Box::new(|a, b| cmp_ci(&a.desc, &b.desc))),
-    ] { add_column(&view, c, unused.clone()); }
+    ] { add_column(&view, c, descending.clone()); }
     let sorter = view.sorter();
     let selection = gtk::SingleSelection::new(Some(gtk::SortListModel::new(Some(filtered), sorter.clone())));
     selection.set_autoselect(false);

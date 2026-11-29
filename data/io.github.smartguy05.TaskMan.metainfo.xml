@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.smartguy05.TaskMan</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Task Manager</name>
+  <summary>A Windows 11 style task manager for Linux</summary>
+  <description>
+    <p>See what your computer is doing and take control of it. Task Manager shows running applications grouped the way you think about them, live graphs for CPU, memory, disks, network and GPU, every process in detail, systemd services, and the apps that start when you log in.</p>
+    <ul>
+      <li>Processes: apps, background and system processes, with CPU, memory, disk and GPU usage per app</li>
+      <li>Performance: live graphs and statistics for CPU, memory, each disk, each network adapter and the GPU</li>
+      <li>Details: every process with user, state, priority and CPU time; end, suspend, re-prioritise or pin to CPUs</li>
+      <li>Services: start, stop and restart systemd services</li>
+      <li>Startup apps: enable or disable what starts at login</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.smartguy05.TaskMan.desktop</launchable>
+  <provides><binary>task-man</binary></provides>
+  <categories><category>System</category><category>Monitor</category></categories>
+  <keywords><keyword>processes</keyword><keyword>performance</keyword><keyword>cpu</keyword><keyword>memory</keyword></keywords>
+  <content_rating type="oars-1.1"/>
+  <supports><control>pointing</control><control>keyboard</control></supports>
+  <requires><display_length compare="ge">600</display_length></requires>
+  <developer id="org.example.taskman"><name>Task Manager contributors</name></developer>
+  <releases>
+    <release version="0.1.0" date="2026-11-29">
+      <description><p>First release.</p></description>
+    </release>
+  </releases>
+</component>

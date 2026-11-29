@@ -7,7 +7,7 @@
 use adw::prelude::*;
 use gtk::gio;
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -100,7 +100,7 @@ impl ProcessesPage {
 
         let view = gtk::ColumnView::builder().show_row_separators(false).build();
         view.add_css_class("proc-view");
-        let descending = Rc::new(Cell::new(true));
+        let descending = sort_direction(&view);
         let cols = vec![
             Col { title: "Name", width: 0, numeric: false, tree: true,
                 text: Box::new(|r| r.name.clone()), heat: Box::new(|_| None),
@@ -128,11 +128,6 @@ impl ProcessesPage {
                 cmp: Box::new(|a, b| a.cmdline.cmp(&b.cmdline)) },
         ];
         // Track the sort direction *before* the sort model connects to the sorter.
-        let cv_sorter = view.sorter().and_downcast::<gtk::ColumnViewSorter>().expect("ColumnViewSorter");
-        {
-            let d = descending.clone();
-            cv_sorter.connect_changed(move |s, _| d.set(s.primary_sort_order() == gtk::SortType::Descending));
-        }
         // Right-click: select the row under the pointer, then show the actions menu.
         let selection_cell: Rc<RefCell<Option<gtk::SingleSelection>>> = Rc::default();
         let popover = gtk::PopoverMenu::from_model(Some(&ProcActions::menu()));
@@ -323,5 +318,32 @@ impl ProcessesPage {
                 if let Some(p) = pos { self.selection.set_selected(p); }
             }
         }
+    }
+}
+
+/// Test hooks: let UI tests inspect and drive the page without a visible window.
+#[cfg(test)]
+impl ProcessesPage {
+    pub(crate) fn seed_app(&self, id: &str, name: &str) {
+        self.apps.borrow_mut().insert(id.into(), (name.into(), None));
+    }
+    /// `(depth, name)` of every visible row, top to bottom.
+    pub(crate) fn rows(&self) -> Vec<(u32, String)> {
+        (0..self.selection.n_items()).filter_map(|i| {
+            let r = self.selection.item(i).and_downcast::<gtk::TreeListRow>()?;
+            Some((r.depth(), r.item().and_downcast::<Node>()?.row().name.clone()))
+        }).collect()
+    }
+    pub(crate) fn expand_all(&self) {
+        // Expanding inserts rows below, so walk by index until nothing new appears.
+        let mut i = 0;
+        while i < self.selection.n_items() {
+            if let Some(r) = self.selection.item(i).and_downcast::<gtk::TreeListRow>() { if r.is_expandable() { r.set_expanded(true); } }
+            i += 1;
+        }
+    }
+    pub(crate) fn search(&self, q: &str) {
+        self.search.set_text(q);
+        self.filter.changed(gtk::FilterChange::Different);
     }
 }
