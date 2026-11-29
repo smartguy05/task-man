@@ -44,6 +44,14 @@ make deb                          # target/deb/task-man_<ver>_<arch>.deb
   path (`make install-helper` enforces this). Keep `validate_*` in `tm-helper/src/lib.rs` strict.
   `Authorizer` is a trait so tests can exercise the real D-Bus path with a stand-in; the binary
   only ever constructs `Polkit`.
+  **The helper must never exit while a request is in flight** (`Activity::begin`): a user can take
+  minutes to type a password, and exiting makes polkit abort the authentication. This shipped broken
+  once because every test used an instant stand-in authoriser — the real path found it. To test the
+  real thing after changing the helper: `cargo build --release`, reinstall with
+  `pkexec make -C <repo> install-helper` (compare with `cmp target/release/task-man-helper
+  /usr/local/libexec/task-man-helper`), then `cargo run --release -p tm-core --example try_elevate`
+  (raises a throwaway process to nice -5; polkit asks for the password; a second run within ~5 min
+  must not ask again). `journalctl --since "5 min ago" | grep -i polkit` shows polkit's side.
 
 ## Measuring performance
 

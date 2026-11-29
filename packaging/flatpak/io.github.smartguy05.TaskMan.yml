@@ -1,18 +1,14 @@
 # Flatpak manifest for Task Manager.
 #
-# STATUS: written but NOT built or tested (flatpak-builder wasn't available while this was
-# developed), and the runtime version below is a best guess — check `flatpak remote-ls flathub
-# --runtime | grep org.gnome.Platform` for the current one.
+# Build (vendors the crates with plain `cargo vendor`, so no third-party tooling is needed):
+#   packaging/flatpak/prepare.sh
+#   flatpak-builder --user --install --force-clean packaging/flatpak/build-dir packaging/flatpak/io.github.smartguy05.TaskMan.yml
+#   flatpak run io.github.smartguy05.TaskMan
 #
 # IMPORTANT LIMITATION: a Flatpak runs in its own PID namespace, so inside the sandbox this
 # app can only see its *own* processes, not the whole system. A task manager is therefore
-# only useful as a .deb / native install. This manifest exists for completeness (and for
+# only really useful as a .deb / native install. This manifest exists for completeness (and
 # the Performance tab, which works inside the sandbox).
-#
-# To build offline, vendor the crates first:
-#   curl -O https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
-#   python3 flatpak-cargo-generator.py ../../Cargo.lock -o cargo-sources.json
-#   flatpak-builder --user --install --force-clean build-dir io.github.smartguy05.TaskMan.yml
 app-id: io.github.smartguy05.TaskMan
 runtime: org.gnome.Platform
 runtime-version: '50'
@@ -42,8 +38,9 @@ modules:
     sources:
       - type: dir
         path: ../..
-      - cargo-sources.json
+        skip: [target, .git, packaging/flatpak/build-dir, packaging/flatpak/.flatpak-builder]
     build-commands:
+      - mkdir -p .cargo && cp packaging/flatpak/cargo-config.toml .cargo/config.toml
       - cargo --offline build --release --locked -p tm-app
       - install -Dm755 target/release/task-man /app/bin/task-man
       - install -Dm644 data/io.github.smartguy05.TaskMan.desktop /app/share/applications/io.github.smartguy05.TaskMan.desktop
