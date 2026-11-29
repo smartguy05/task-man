@@ -12,18 +12,18 @@ fn time<T>(name: &str, mut f: impl FnMut() -> T) {
 
 fn main() {
     let info = tm_core::sampler::StaticInfo::gather();
-    time("cpu snapshot", || cpu::read_snapshot());
-    time("meminfo", || mem::read_meminfo());
+    time("cpu snapshot", cpu::read_snapshot);
+    time("meminfo", mem::read_meminfo);
     time("psi", || sysinfo::read_psi("memory"));
-    time("cpu_mhz_avg", || sysinfo::cpu_mhz_avg());
+    time("cpu_mhz_avg", sysinfo::cpu_mhz_avg);
     time("cpu_temp (hwmon)", || hwmon::cpu_temp_c(Path::new("/sys/class/hwmon")));
-    time("uptime", || sysinfo::uptime_secs());
+    time("uptime", sysinfo::uptime_secs);
     time("diskstats read", || std::fs::read_to_string("/proc/diskstats").map(|t| disk::parse_diskstats(&t)));
-    time("net_dev read", || net::read_net_dev());
+    time("net_dev read", net::read_net_dev);
     time("nvme temps", || info.disks.iter().map(|d| d.temp_path.as_deref().and_then(hwmon::read_temp_c)).collect::<Vec<_>>());
     time("gpu sample", || info.gpus.iter().map(gpu::sample).collect::<Vec<_>>());
     time("count_pids", || process::count_pids(Path::new("/proc")));
-    time("thread_total", || process::thread_total());
+    time("thread_total", process::thread_total);
     let mut scanner = process::ProcessScanner::default();
     let raw = scanner.scan(Path::new("/proc"));
     let uid = unsafe { libc::getuid() };
