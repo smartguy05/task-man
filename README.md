@@ -4,7 +4,7 @@ A Windows 11 style task manager for Linux (GNOME/GTK4 + libadwaita, written in R
 
 | Tab | What it does |
 |---|---|
-| **Processes** | Apps, Background and System processes in an expandable tree. Multi-process apps (Chrome, Terminal, …) collapse into one row with summed CPU / memory / disk / GPU. Heat-mapped columns, search, right-click menu. |
+| **Processes** | Apps, Background and System processes in an expandable tree, sorted by name like Windows (click a header to re-sort). Multi-process apps (Chrome, Terminal, …) collapse into one row with summed CPU / memory / disk / GPU. Heat-mapped columns, search, right-click menu (end task, efficiency mode, priority, affinity, …). |
 | **Performance** | Live graphs and statistics for CPU (overall or per logical processor), memory (incl. pressure), every physical disk, every network adapter, and the GPU. |
 | **Details** | Every process: PID, state, user, CPU, GPU, memory, command line (and CPU time, threads, nice via the **Columns** button — hidden by default, each visible column costs ~2 MB). End / end tree / force kill / suspend / resume / efficiency mode / priority / CPU affinity. |
 | **Services** | systemd services (system or user): status, PID, startup type; start, stop, restart. |
@@ -58,7 +58,8 @@ prompt; the password prompt comes from polkit when you actually use it. Therefor
 * it only performs a fixed set of operations (a handful of signals, nice −20…19, CPU affinity,
   efficiency mode), never touches PID 1 or itself, and checks the process's start time so a
   recycled PID can't be hit by mistake;
-* it exits after 30 seconds without requests.
+* it exits after 30 seconds without requests — but never while a request is still waiting for your
+  password (an early version did, which made polkit abort the authentication).
 
 Remove it with `sudo make uninstall-helper`.
 
@@ -85,39 +86,35 @@ See `CLAUDE.md` for architecture notes and gotchas.
 
 ## Performance
 
-Measured on a 24-thread machine with ~650 processes, whole app (worker thread included), default
-settings, Cairo renderer. **CPU depends on how much changes on screen each second**, so the honest
-way to compare builds is back to back under the same load (alternating runs; load average ≈ 5):
+Measured on a 24-thread machine with ~650 processes: whole app (sampler thread included), default
+settings, Cairo renderer, window in front, 1-second refresh.
 
-| Visible tab | Quiet desktop, 1 s refresh | With 14 CPU-fluctuating processes |
+| Visible tab | Quiet desktop | With 14 CPU-fluctuating processes |
 |---|---|---|
 | Performance, Startup apps, Settings | 0.4 % | ≈ 0.5–0.75 % |
 | Services | ≈ 1.2 % | — |
 | Processes | **0.82–0.88 %** | 1.04 % |
 | Details | **0.80–0.85 %** | 1.12 % |
 
-The first column is the original plan's condition ("< 1 % CPU idle at 1 s refresh"), and Processes
-and Details now meet it. Two things got them there: the sampler work described below, and starting
-**sorted by name, like Windows** — a CPU-descending default made rows leap across the whole list
-whenever a process's usage flickered from 0, which was the main per-second UI cost (Details UI thread
-0.33 % → 0.07 %). Click the CPU header to find the busy processes. (Older builds under heavy load,
-load average ≈ 5, measured 2.8 % / 7 %.)
+(Share of one core. "Quiet desktop" = only the normal background apps, load average < 1; the churn
+column uses 14 synthetic processes whose CPU use fluctuates. CPU depends on how much changes on screen
+each second, so compare builds back to back under the same load — see `CLAUDE.md`.) The original plan's
+condition, "< 1 % CPU idle at a 1 s refresh", is met by Processes and Details. What gets them there:
 
-**While the window is not focused the process lists pause** (Settings → "Pause lists in the background",
-on by default) and the app drops to ≈ 0.3–0.5 %; they refresh immediately when you come back.
+* **Sorted by name by default, like Windows.** A CPU-descending default made rows leap across a
+  650-row list whenever a process's usage flickered from 0, the main per-second UI cost (Details UI
+  thread 0.33 % → 0.07 %). Click the CPU header to find the busy processes.
+* **A light sampler thread (≈ 0.75–0.9 %):** kernel threads (over half of all processes) are re-read
+  every 5th scan, `/proc` files are re-read through kept-open handles, GPU use is measured every other
+  scan, and the GPU / temperature / frequency readings are skipped unless the Performance tab is visible.
+* **Re-sorting only when needed:** after a refresh the order is checked with a linear pass and GTK is
+  asked to re-sort only if a changed value actually put a row out of order.
+* **Lists pause while the window is not focused** (Settings → "Pause lists in the background", on by
+  default); the app then drops to ≈ 0.3–0.5 % and refreshes immediately when you come back.
+* **Pages other than Performance are built the first time you open them** (saves 2–4 MB and start-up time).
 
-("Quiet desktop" = nothing but the normal background apps, load average < 1. The churn column uses 14
-synthetic processes fluctuating their CPU use.)
-
-Of that, the sampler thread is now ≈ 0.85 % on the process tabs (was 1.8 %): kernel threads are
-re-read every 5th scan, `/proc` files are re-read through kept-open handles, GPU use is measured
-every other scan, and the GPU/temperature/frequency readings are skipped unless the Performance
-tab is visible. The UI thread adds ≈ 0.2 % (Processes) to ≈ 0.5 % (Details) in steady state; it
-only re-sorts when a changed value actually put a row out of order (checked with a linear pass), because
-re-sorting was the dominant UI cost in controlled experiments (cells' heat-map classes and refreshes were not).
-
-Memory, per visible tab (RSS counts ~48 MB of GTK libraries shared with every other GTK app, so
-PSS — shared pages split fairly between their users — is the honest cost):
+Memory, per visible tab. RSS includes ~48 MB of GTK libraries shared with every other GTK app, so PSS
+(shared pages split fairly between the programs using them) is the honest cost:
 
 | Tab | RSS | PSS |
 |---|---|---|
@@ -126,23 +123,15 @@ PSS — shared pages split fairly between their users — is the honest cost):
 | Processes | 83 MB | 49.5 MB |
 | Details (default columns) | 86 MB | 52.8 MB |
 
-Pages other than Performance are built the first time you open them (saves 2–4 MB and start-up time).
+**Why raw RSS stays above 60 MB.** On the lightest tab (≈ 66 MB): 11.7 MB heap, 7.7 MB `libgtk`, 6.8 MB the
+system UI font mapped for text rendering, 3.7 MB the Wayland surface buffer, then 1–2 MB each across ~130
+libraries. Disabling GIO's optional modules saves 1 MB, and `GTK_A11Y=none` another ~2 MB at the cost of
+screen-reader support (so it is not used); ≈ 65 MB is about the floor for a GTK 4 / libadwaita app. Forcing a
+smaller static font would save ≈ 5 MB, but the app deliberately keeps the system UI font so it looks like the
+rest of the desktop (revert-able with one `font-family` rule in `data/style.css`).
 
-**Why raw RSS stays above 60 MB.** Measured on the lightest tab (≈ 66–69 MB RSS): 11.7 MB heap, 7.7 MB `libgtk`,
-6.8 MB the system UI font mapped for text rendering, 3.7 MB the Wayland surface buffer, and then 1–2 MB each
-across ~130 libraries. Disabling GIO's optional modules saves 1 MB and `GTK_A11Y=none` another 2 MB (at the
-cost of screen-reader support), so ≈ 65–67 MB is the floor for a GTK 4 / libadwaita app. PSS, which splits
-shared pages between the programs using them, is the fair number.
-Forcing a smaller static font would save ≈ 5 MB RSS, but the app deliberately keeps the system UI font so it looks
-like the rest of the desktop (decision recorded; revert-able with one `font-family` rule in `data/style.css`).
-
-Every visible Details column costs about 2 MB of PSS (11 columns ≈ 60 MB), which is why CPU time,
-Threads and Nice start hidden; turn them on with the **Columns** button.
-
-The process tables are only refreshed while visible. The first plan's "<1 % CPU, <60 MB" target is
-met on the light tabs (CPU) and, by PSS, on every tab; the process tabs stay above
-1 % CPU, because of the repainting cost above plus ≈ 5 ms/s of scanning ~650 `/proc` entries. Setting
-`GTK_A11Y=none` would save ~5 MB but disables screen-reader support, so it is not used.
+Every visible Details column costs about 2 MB of PSS (11 columns ≈ 60 MB), which is why CPU time, Threads
+and Nice start hidden; turn them on with the **Columns** button.
 
 ## Known limitations
 
@@ -156,7 +145,7 @@ met on the light tabs (CPU) and, by PSS, on every tab; the process tabs stay abo
     `--format=csv,noheader,nounits`, unsupported values printed as an `N/A` marker, and the query
     fields `clocks.gr`, `clocks.mem`, `temperature.gpu`, `memory.used`, `memory.total`,
     `power.draw`, `utilization.*`.
-  Not confirmed from those sources: the fields `fan.speed`, `index` and `name` (both widely used) and
+  Not confirmed from those sources: the fields `fan.speed`, `index` and `name` (all widely used) and
   the exact comma spacing; the parser trims every field and treats any non-numeric value (`N/A`,
   `[N/A]`, `[Not Supported]`) as "no reading". Intel GPUs aren't listed on the Performance tab
   (per-process GPU usage works for any DRM driver).

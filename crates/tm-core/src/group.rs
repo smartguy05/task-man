@@ -81,7 +81,7 @@ fn app_id_from_unit(unit: &str) -> Option<String> {
     None
 }
 
-/// Friendly label for a unit: `docker-<64 hex>.scope` -> `Docker container 92a9fe33b9e0`.
+/// Friendly label for a unit: `docker-<64 hex>.scope` -> `Docker container 0123456789ab`.
 fn unit_label(unit: &str) -> String {
     let base = unescape(strip_unit_ext(unit));
     // `system-cups.slice` is the slice for the cups services, not a thing called "system-cups".
@@ -194,9 +194,9 @@ mod tests {
 
     #[test]
     fn docker_container_scopes_get_short_labels() {
-        let id = "92a9fe33b9e0b8adc969cb3623883ea54fde2574498e89d951ffa3500616abf9";
+        let id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let r = c(&format!("/system.slice/docker-{id}.scope"));
-        assert_eq!(r.label, "Docker container 92a9fe33b9e0");
+        assert_eq!(r.label, "Docker container 0123456789ab");
         assert!(r.key.contains(id)); // key stays unique
     }
 

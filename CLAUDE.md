@@ -7,7 +7,7 @@ Windows 11 style task manager for Linux. Rust workspace: `tm-core` (GUI-free sam
 ## Commands
 
 ```sh
-cargo test --workspace            # ~90 tests; the UI test skips itself without a display
+cargo test --workspace            # ~107 tests; the UI test skips itself without a display
 cargo build --release -p tm-app
 cargo run --release -p tm-app -- --tab details     # --tab: processes|performance|details|services|startup|settings
 make deb                          # target/deb/task-man_<ver>_<arch>.deb
@@ -65,20 +65,37 @@ make deb                          # target/deb/task-man_<ver>_<arch>.deb
 
 ## Measuring performance
 
-`perf` is blocked on this machine (`perf_event_paranoid=4`). Sum `utime+stime` (fields 14+15 of
-`/proc/<pid>/task/*/stat`) over 10 s with the app on one tab (`--tab …`); per-thread deltas show
-whether the UI thread or the sampler is busy. `cargo run --release -p tm-core --example bench_scan`
-benchmarks the `/proc` scanner (~5 ms for ~650 processes) and a whole tick (~11 ms; ~4 ms
-without the process scan). `cargo run --release -p tm-core --features trace --example bench_ticks`
-prints per-section tick timings. Past findings: `/proc` files are re-read with `pread` on kept-open handles (not open/read/close);
-kernel threads are re-read every 5th scan and *replayed* in between (`RawProcess::replayed`; the sampler
-holds their rates and keeps a per-process baseline); the UI's cost is mostly GTK repainting changed cells,
-so compare builds A/B under the same load, ideally with reproducible churn (a dozen `bash` loops that burn CPU for random spans) — ablation toggles showed re-sorting is the dominant UI cost, hence `table::is_sorted` (build the old commit in a `git worktree`). NVMe temperature reads cost ~3 ms each (cached, refreshed every
-10 ticks); GPU fdinfo reads are slow per fd (one fd per DRM client, fd lists re-listed every 60 ticks).
+`perf` is blocked on this machine (`perf_event_paranoid=4`) and `ptrace` is restricted, so profile by
+measurement: sum `utime+stime` (fields 14+15 of `/proc/<pid>/task/*/stat`) over 20–40 s with the app on one
+tab (`--tab …`). The thread whose id equals the pid is the UI thread; the busiest other one is the sampler.
+
+* **Compare builds A/B, back to back, under the same load.** Build the old commit in a `git worktree`
+  with its own `CARGO_TARGET_DIR` and alternate runs. Absolute numbers swing with background load.
+* **For reproducible churn**, run a dozen `bash` loops that burn CPU for random spans.
+* **`bench_scan`** times the `/proc` scanner (~4–5 ms for ~650 processes) and whole ticks (~7–8 ms with a
+  process scan, ~3 ms without). **`cargo run --release -p tm-core --features trace --example bench_ticks`**
+  prints per-section tick timings; **`bench_parts`** times individual readers.
+
+What past profiling found (don't re-learn these):
+
+* `/proc` files are re-read with `pread` on kept-open handles, not open/read/close.
+* Kernel threads are re-read every 5th scan and *replayed* in between (`RawProcess::replayed`; the sampler
+  holds their rates and keeps a per-process baseline).
+* NVMe temperature reads cost ~3 ms each (only read while the Performance tab is visible, every 10 ticks).
+  GPU fdinfo reads are slow per fd, so read one fd per DRM client and re-list fd lists only every 60 scans.
+  Disk counters come from `/sys/block/<dev>/stat` (cheaper than formatting all of `/proc/diskstats`).
+* UI cost is dominated by re-sorting, not heat-map classes or cell refreshes (ablation under churn), hence
+  the Name-ascending default sort and `table::is_sorted`.
+* Memory: each visible Details column costs ~2 MB PSS; `pci.ids` is streamed, not loaded; pages are built lazily.
+  `malloc_trim`, `MALLOC_ARENA_MAX` and a custom pid hasher gave no measurable gain — don't retry them.
 
 ## Conventions
 
-* App id / D-Bus names use `io.github.smartguy05.TaskMan…` — change in one pass before publishing
-  (grep the id; it appears in `data/`, `Makefile`, `tm-core/src/elevated.rs`, `main.rs`, `prefs.rs`).
-* Don't commit `target/`. `tm-core/examples/`: `sysdump` (what the samplers see: hw|tree|services|gpu), `bench_scan` (scanner + whole-tick benchmark) and `bench_parts` (per-component tick timings — start here when the worker gets slow).
+* App id / D-Bus names use `io.github.smartguy05.TaskMan…`, derived from the GitHub handle the repo is
+  published under. Renaming means one pass over `data/`, `Makefile`, `packaging/`, `tm-core/src/elevated.rs`,
+  `main.rs` and `prefs.rs` (grep the id).
+* Don't commit `target/` or the vendored Flatpak crates (`packaging/flatpak/vendor`, git-ignored).
+* `tm-core/examples/`: `sysdump` (what the samplers see: hw|tree|services|gpu), `try_elevate` (end-to-end check
+  of the privileged helper), `bench_scan`, `bench_parts`, `bench_ticks` (needs `--features trace`).
+* Settings live in `~/.config/task-man/settings.conf` (`settings.rs`; lenient `key=value`, defaults when absent).
 * No `rm -rf "$VAR"` in scripts (the build script stages into a fresh `mktemp -d` instead).
