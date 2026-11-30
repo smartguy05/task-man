@@ -24,6 +24,34 @@ pub fn parse_diskstats(text: &str) -> Vec<DiskCounters> {
         .collect()
 }
 
+/// One device's `/sys/block/<dev>/stat`: the same counters as a `/proc/diskstats` line minus the
+/// `major minor name` prefix. Reading just our few real disks is far cheaper than making the
+/// kernel format every loop/ram device (~0.4 ms vs ~0.03 ms per sample).
+pub fn parse_block_stat(name: &str, text: &str) -> Option<DiskCounters> {
+    let mut f = text.split_whitespace();
+    // reads, merged, sectors_read, ms, writes, merged, sectors_written, ms, in_flight, io_ms
+    let sectors_read = f.nth(2)?.parse().ok()?;
+    let sectors_written = f.nth(3)?.parse().ok()?;
+    let io_ms = f.nth(2)?.parse().ok()?;
+    Some(DiskCounters { name: name.to_string(), sectors_read, sectors_written, io_ms })
+}
+
+/// Like [`parse_diskstats`] but only for the named devices: `/proc/diskstats` lists dozens of
+/// loop/ram devices we throw away, and allocating a `String` for each showed up in profiles.
+pub fn parse_diskstats_for(text: &str, wanted: &[String]) -> Vec<DiskCounters> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let name = f.nth(2)?;
+            if !wanted.iter().any(|w| w == name) { return None; }
+            let sectors_read = f.nth(2)?.parse().ok()?;
+            let sectors_written = f.nth(3)?.parse().ok()?;
+            let io_ms = f.nth(2)?.parse().ok()?;
+            Some(DiskCounters { name: name.to_string(), sectors_read, sectors_written, io_ms })
+        })
+        .collect()
+}
+
 /// Whole physical disks only (no partitions, loop, ram, zram, device-mapper, optical).
 pub fn is_physical(name: &str) -> bool {
     !["loop", "ram", "zram", "dm-", "md", "sr", "fd", "nbd"].iter().any(|p| name.starts_with(p))
@@ -98,6 +126,41 @@ mod tests {
         let v = parse_diskstats(F);
         assert_eq!(v.len(), 3);
         assert_eq!(v[0], DiskCounters { name: "sda".into(), sectors_read: 10186976, sectors_written: 3, io_ms: 589770 });
+    }
+
+    #[test]
+    fn filtered_parse_matches_the_full_parse() {
+        let wanted = vec!["sda".to_string(), "nvme0n1".to_string()];
+        let full: Vec<_> = parse_diskstats(F).into_iter().filter(|d| wanted.contains(&d.name)).collect();
+        assert_eq!(parse_diskstats_for(F, &wanted), full);
+        assert_eq!(parse_diskstats_for(F, &wanted).len(), 2);
+        assert!(parse_diskstats_for(F, &[]).is_empty());
+        assert!(parse_diskstats_for("garbage line\n", &wanted).is_empty());
+    }
+
+    #[test]
+    fn block_stat_matches_the_diskstats_line_for_the_same_device() {
+        // the diskstats line for sda in F, and the same counters as a /sys/block/sda/stat file
+        let stat = "  374687 100 10186976 134960 1 2 3 4 0 589770 99\n";
+        let from_stat = parse_block_stat("sda", stat).unwrap();
+        let from_diskstats = parse_diskstats(F).into_iter().find(|d| d.name == "sda").unwrap();
+        assert_eq!(from_stat, from_diskstats);
+        assert!(parse_block_stat("x", "garbage").is_none());
+        assert!(parse_block_stat("x", "").is_none());
+    }
+
+    #[test]
+    fn live_block_stat_agrees_with_proc_diskstats() {
+        for d in list_disks(Path::new("/sys/block")) {
+            let (Some(a), Ok(text)) = (
+                std::fs::read_to_string("/proc/diskstats").ok().and_then(|t| parse_diskstats(&t).into_iter().find(|x| x.name == d.name)),
+                std::fs::read_to_string(format!("/sys/block/{}/stat", d.name)),
+            ) else { continue };
+            let b = parse_block_stat(&d.name, &text).expect("parse live stat");
+            // counters only grow, and the two reads are microseconds apart
+            assert!(b.sectors_read >= a.sectors_read && b.sectors_written >= a.sectors_written && b.io_ms >= a.io_ms, "{a:?} vs {b:?}");
+            assert!(b.sectors_read - a.sectors_read < 10_000_000);
+        }
     }
 
     #[test]

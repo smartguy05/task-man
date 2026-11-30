@@ -31,9 +31,8 @@ pub fn parse_desktop(text: &str) -> HashMap<String, String> {
         let l = l.trim();
         if l.starts_with('[') { in_entry = l == "[Desktop Entry]"; continue; }
         if !in_entry || l.starts_with('#') { continue; }
-        if let Some((k, v)) = l.split_once('=') {
-            if !k.contains('[') { m.entry(k.trim().to_string()).or_insert_with(|| v.trim().to_string()); }
-        }
+        if let Some((k, v)) = l.split_once('=')
+            && !k.contains('[') { m.entry(k.trim().to_string()).or_insert_with(|| v.trim().to_string()); }
     }
     m
 }
@@ -53,7 +52,7 @@ pub fn applies_to_desktop(kv: &HashMap<String, String>, desktops: &[&str]) -> bo
 }
 
 fn is_enabled(kv: &HashMap<String, String>) -> bool {
-    !truthy(kv.get("Hidden")) && kv.get("X-GNOME-Autostart-enabled").map_or(true, |v| !v.eq_ignore_ascii_case("false"))
+    !truthy(kv.get("Hidden")) && kv.get("X-GNOME-Autostart-enabled").is_none_or(|v| !v.eq_ignore_ascii_case("false"))
 }
 
 fn desktop_files(dir: &Path) -> Vec<(String, PathBuf)> {
@@ -99,7 +98,7 @@ pub fn set_key(text: &str, key: &str, value: Option<&str>) -> String {
     for l in text.lines() {
         let t = l.trim();
         if t.starts_with('[') {
-            if in_entry && !done { if let Some(v) = value { out.insert(last_entry_line.map_or(out.len(), |i: usize| i + 1), format!("{key}={v}")); done = true; } }
+            if in_entry && !done && let Some(v) = value { out.insert(last_entry_line.map_or(out.len(), |i: usize| i + 1), format!("{key}={v}")); done = true; }
             in_entry = t == "[Desktop Entry]";
         } else if in_entry && t.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
             if let (Some(v), false) = (value, done) { out.push(format!("{key}={v}")); done = true; }
@@ -108,7 +107,7 @@ pub fn set_key(text: &str, key: &str, value: Option<&str>) -> String {
         if in_entry && !t.is_empty() { last_entry_line = Some(out.len()); }
         out.push(l.to_string());
     }
-    if in_entry && !done { if let Some(v) = value { out.insert(last_entry_line.map_or(out.len(), |i| i + 1), format!("{key}={v}")); } }
+    if in_entry && !done && let Some(v) = value { out.insert(last_entry_line.map_or(out.len(), |i| i + 1), format!("{key}={v}")); }
     let mut s = out.join("\n");
     s.push('\n');
     s

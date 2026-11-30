@@ -13,9 +13,12 @@ const NET_RX: Rgb = (0.20, 0.50, 0.80);
 const GPU: Rgb = (0.05, 0.60, 0.70);
 const NA: &str = "—";
 
+/// Refreshes one widget group from a tick.
+type Updater = Box<dyn Fn(&Tick)>;
+
 pub struct PerfPage {
     pub widget: gtk::Widget,
-    updaters: Vec<Box<dyn Fn(&Tick)>>,
+    updaters: Vec<Updater>,
 }
 
 impl PerfPage {
@@ -135,7 +138,7 @@ pub fn build(info: &StaticInfo) -> PerfPage {
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     let side = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).build();
     side.add_css_class("perf-side");
-    let mut up: Vec<Box<dyn Fn(&Tick)>> = Vec::new();
+    let mut up: Vec<Updater> = Vec::new();
 
     cpu_page(info, &stack, &side, &mut up);
     mem_page(info, &stack, &side, &mut up);
@@ -165,7 +168,7 @@ fn register(stack: &gtk::Stack, side: &gtk::ListBox, s: &Side, name: &str, w: &g
     side.append(&s.row);
 }
 
-fn cpu_page(info: &StaticInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut Vec<Box<dyn Fn(&Tick)>>) {
+fn cpu_page(info: &StaticInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut Vec<Updater>) {
     let c = &info.cpu;
     let s = side_item("cpu", "CPU", "", CPU, Scale::Percent);
     let overall = Graph::new(&[CPU], 240, Scale::Percent, true);
@@ -217,7 +220,7 @@ fn cpu_page(info: &StaticInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut
     }));
 }
 
-fn mem_page(info: &StaticInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut Vec<Box<dyn Fn(&Tick)>>) {
+fn mem_page(info: &StaticInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut Vec<Updater>) {
     let total = info.mem_total_kib.max(1);
     let s = side_item("mem", "Memory", "", MEM, Scale::Percent);
     let g = Graph::new(&[MEM], 240, Scale::Percent, true);
@@ -249,7 +252,7 @@ fn mem_page(info: &StaticInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut
     }));
 }
 
-fn disk_page(i: usize, d: &tm_core::disk::DiskInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut Vec<Box<dyn Fn(&Tick)>>) {
+fn disk_page(i: usize, d: &tm_core::disk::DiskInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut Vec<Updater>) {
     let name = format!("disk{i}");
     let title = format!("Disk {i} ({})", d.name);
     let s = side_item(&name, &title, &format!("{} ({})", d.kind.label(), d.model), DISK, Scale::Percent);
@@ -284,7 +287,7 @@ fn disk_page(i: usize, d: &tm_core::disk::DiskInfo, stack: &gtk::Stack, side: &g
     }));
 }
 
-fn net_page(i: usize, n: &tm_core::net::NetInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut Vec<Box<dyn Fn(&Tick)>>) {
+fn net_page(i: usize, n: &tm_core::net::NetInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut Vec<Updater>) {
     let name = format!("net{i}");
     let kind = if n.wireless { "Wi-Fi" } else { "Ethernet" };
     let s = side_item(&name, kind, &n.name, NET, Scale::Auto { floor: 100.0 * 1024.0 });
@@ -311,7 +314,7 @@ fn net_page(i: usize, n: &tm_core::net::NetInfo, stack: &gtk::Stack, side: &gtk:
     }));
 }
 
-fn gpu_page(i: usize, g: &tm_core::gpu::GpuInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut Vec<Box<dyn Fn(&Tick)>>) {
+fn gpu_page(i: usize, g: &tm_core::gpu::GpuInfo, stack: &gtk::Stack, side: &gtk::ListBox, up: &mut Vec<Updater>) {
     let name = format!("gpu{i}");
     let title = format!("GPU {i}");
     let s = side_item(&name, &title, &g.name, GPU, Scale::Percent);
@@ -353,7 +356,7 @@ fn gpu_page(i: usize, g: &tm_core::gpu::GpuInfo, stack: &gtk::Stack, side: &gtk:
         v_pow.set_text(&x.power_w.map(|w| format!("{w:.0} W")).unwrap_or_else(|| NA.into()));
         v_sclk.set_text(&x.sclk_mhz.map(|m| format!("{m:.0} MHz")).unwrap_or_else(|| NA.into()));
         v_mclk.set_text(&x.mclk_mhz.map(|m| format!("{m:.0} MHz")).unwrap_or_else(|| NA.into()));
-        v_fan.set_text(&x.fan_rpm.map(|r| format!("{r:.0} RPM")).unwrap_or_else(|| NA.into()));
+        v_fan.set_text(&x.fan_rpm.map(|r| format!("{r:.0} RPM")).or_else(|| x.fan_percent.map(|p| format!("{p:.0}%"))).unwrap_or_else(|| NA.into()));
         v_gtt.set_text(&mem(x.gtt_used, x.gtt_total));
     }));
 }

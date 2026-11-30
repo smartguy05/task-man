@@ -62,17 +62,17 @@ pub fn build() -> gtk::Widget {
 
     let view = gtk::ColumnView::builder().show_row_separators(false).build();
     view.add_css_class("proc-view");
-    let col = |title, width, numeric, text: Box<dyn Fn(&Row) -> String>, cmp: Box<dyn Fn(&Row, &Row) -> std::cmp::Ordering>| {
+    let col = |title, width, numeric, text: TextFn, cmp: CmpFn| {
         Col { title, width, numeric, tree: false, text, heat: Box::new(|_| None), cmp }
     };
-    let unused = Rc::new(Cell::new(false));
+    let descending = sort_direction(&view);
     for c in [
-        col("Name", 260, false, Box::new(|r| r.name.clone()), Box::new(|a, b| cmp_ci(&a.name, &b.name))),
+        col("Name", 260, false, Box::new(|r| r.name.clone()), Box::new(|a, b| a.name_lc.cmp(&b.name_lc))),
         col("PID", 80, true, Box::new(|r| if r.pid == 0 { String::new() } else { r.pid.to_string() }), Box::new(|a, b| a.pid.cmp(&b.pid))),
         col("Status", 100, false, Box::new(|r| r.status.clone()), Box::new(|a, b| a.status.cmp(&b.status))),
         col("Startup", 100, false, Box::new(|r| r.startup.clone()), Box::new(|a, b| a.startup.cmp(&b.startup))),
         col("Description", 0, false, Box::new(|r| r.desc.clone()), Box::new(|a, b| cmp_ci(&a.desc, &b.desc))),
-    ] { add_column(&view, c, unused.clone()); }
+    ] { add_column(&view, c, descending.clone()); }
     let sorter = view.sorter();
     let selection = gtk::SingleSelection::new(Some(gtk::SortListModel::new(Some(filtered), sorter.clone())));
     selection.set_autoselect(false);
@@ -194,7 +194,7 @@ fn reconcile(store: &gio::ListStore, index: &mut HashMap<String, Node>, units: V
             r.active = u.is_running();
         };
         match index.get(&u.name) {
-            Some(n) => n.update(upd),
+            Some(n) => { n.update(upd); }
             None => {
                 let n = Node::new(Row { kind: Kind::Leaf, id: u.name.clone(), ..Default::default() });
                 n.update(upd);
@@ -205,7 +205,7 @@ fn reconcile(store: &gio::ListStore, index: &mut HashMap<String, Node>, units: V
     }
     index.retain(|name, n| {
         let keep = alive.contains(name);
-        if !keep { if let Some(pos) = store.find(n) { store.remove(pos); } }
+        if !keep && let Some(pos) = store.find(n) { store.remove(pos); }
         keep
     });
     if !added.is_empty() { store.extend_from_slice(&added); }

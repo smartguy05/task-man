@@ -1,1 +1,5 @@
 target/
+packaging/flatpak/vendor/
+packaging/flatpak/cargo-config.toml
+packaging/flatpak/build-dir/
+packaging/flatpak/.flatpak-builder/

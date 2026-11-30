@@ -25,9 +25,8 @@ pub fn cpu_temp_c(root: &Path) -> Option<f64> {
     // Prefer a labelled package/die sensor, else temp1.
     for i in 1..=8 {
         let label = fs::read_to_string(chip.join(format!("temp{i}_label"))).unwrap_or_default();
-        if ["Tctl", "Tdie", "Package"].iter().any(|k| label.contains(k)) {
-            if let Some(t) = read_temp_c(&chip.join(format!("temp{i}_input"))) { return Some(t); }
-        }
+        if ["Tctl", "Tdie", "Package"].iter().any(|k| label.contains(k))
+            && let Some(t) = read_temp_c(&chip.join(format!("temp{i}_input"))) { return Some(t); }
     }
     read_temp_c(&chip.join("temp1_input"))
 }

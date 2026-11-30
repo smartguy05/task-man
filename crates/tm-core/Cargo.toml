@@ -4,6 +4,14 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[features]
+# Per-section timing inside SystemSampler::tick (see examples/bench_ticks.rs).
+trace = []
+
 [dependencies]
 libc = "0.2"
 zbus = "5"
+
+[[example]]
+name = "bench_ticks"
+required-features = ["trace"]

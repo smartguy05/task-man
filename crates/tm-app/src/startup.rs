@@ -2,7 +2,7 @@
 use crate::table::*;
 use adw::prelude::*;
 use gtk::gio;
-use std::{cell::Cell, cell::RefCell, collections::{HashMap, HashSet}, rc::Rc};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc};
 use tm_core::autostart::{self, Source, StartupEntry};
 
 fn desktops() -> Vec<String> {
@@ -31,16 +31,16 @@ pub fn build() -> gtk::Widget {
 
     let view = gtk::ColumnView::builder().show_row_separators(false).build();
     view.add_css_class("proc-view");
-    let col = |title, width, tree, text: Box<dyn Fn(&Row) -> String>, cmp: Box<dyn Fn(&Row, &Row) -> std::cmp::Ordering>| {
+    let col = |title, width, tree, text: TextFn, cmp: CmpFn| {
         Col { title, width, numeric: false, tree, text, heat: Box::new(|_| None), cmp }
     };
-    let unused = Rc::new(Cell::new(false));
+    let descending = sort_direction(&view);
     for c in [
-        col("Name", 260, true, Box::new(|r| r.name.clone()), Box::new(|a, b| cmp_ci(&a.name, &b.name))),
+        col("Name", 260, true, Box::new(|r| r.name.clone()), Box::new(|a, b| a.name_lc.cmp(&b.name_lc))),
         col("Status", 100, false, Box::new(|r| r.status.clone()), Box::new(|a, b| a.status.cmp(&b.status))),
         col("Source", 90, false, Box::new(|r| r.startup.clone()), Box::new(|a, b| a.startup.cmp(&b.startup))),
         col("Command", 0, false, Box::new(|r| r.cmdline.clone()), Box::new(|a, b| a.cmdline.cmp(&b.cmdline))),
-    ] { add_column(&view, c, unused.clone()); }
+    ] { add_column(&view, c, descending.clone()); }
     let sorter = view.sorter();
     let selection = gtk::SingleSelection::new(Some(gtk::SortListModel::new(Some(filtered), sorter.clone())));
     selection.set_autoselect(false);
@@ -120,7 +120,7 @@ fn reconcile(store: &gio::ListStore, index: &mut HashMap<String, Node>, entries:
             r.icon = e.icon.as_deref().and_then(|i| gio::Icon::for_string(i).ok());
         };
         match index.get(&e.file) {
-            Some(n) => n.update(upd),
+            Some(n) => { n.update(upd); }
             None => {
                 let n = Node::new(Row { kind: Kind::Leaf, id: e.file.clone(), ..Default::default() });
                 n.update(upd);
@@ -131,7 +131,7 @@ fn reconcile(store: &gio::ListStore, index: &mut HashMap<String, Node>, entries:
     }
     index.retain(|f, n| {
         let keep = alive.contains(f);
-        if !keep { if let Some(pos) = store.find(n) { store.remove(pos); } }
+        if !keep && let Some(pos) = store.find(n) { store.remove(pos); }
         keep
     });
     if !added.is_empty() { store.extend_from_slice(&added); }

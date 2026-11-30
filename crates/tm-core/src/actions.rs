@@ -55,6 +55,58 @@ pub fn set_affinity(pid: u32, cpus: &[usize]) -> io::Result<()> {
     }
 }
 
+const IOPRIO_WHO_PROCESS: i64 = 1;
+const IOPRIO_CLASS_BE: i64 = 2;
+const IOPRIO_CLASS_IDLE: i64 = 3;
+const IOPRIO_CLASS_SHIFT: i64 = 13;
+
+fn ioprio_set(pid: u32, class: i64, data: i64) -> io::Result<()> {
+    // SAFETY: raw syscall with plain integer arguments; failure is reported via errno.
+    let r = unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, pid as i64, (class << IOPRIO_CLASS_SHIFT) | data) };
+    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// The I/O scheduling class of a process (0 none, 1 realtime, 2 best-effort, 3 idle).
+pub fn get_ioprio_class(pid: u32) -> io::Result<i64> {
+    // SAFETY: as above.
+    let r = unsafe { libc::syscall(libc::SYS_ioprio_get, IOPRIO_WHO_PROCESS, pid as i64) };
+    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r >> IOPRIO_CLASS_SHIFT) }
+}
+
+/// "Efficiency mode": the closest Linux equivalent is lowest CPU priority (nice 19)
+/// plus idle-class I/O. Turning it off raises priority again, which needs privileges
+/// for an unprivileged user (the helper can do that).
+pub fn set_efficiency(pid: u32, on: bool) -> io::Result<()> {
+    if on {
+        ioprio_set(pid, IOPRIO_CLASS_IDLE, 0)?;
+        set_nice(pid, 19)
+    } else {
+        set_nice(pid, 0)?;
+        ioprio_set(pid, IOPRIO_CLASS_BE, 4)
+    }
+}
+
+/// An operation on a process. The same operations are executed directly, or by the
+/// privileged helper when we lack permission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Op {
+    Signal(i32),
+    Nice(i32),
+    Affinity(Vec<usize>),
+    Efficiency(bool),
+}
+
+impl Op {
+    pub fn apply(&self, pid: u32) -> io::Result<()> {
+        match self {
+            Op::Signal(s) => signal(pid, *s),
+            Op::Nice(n) => set_nice(pid, *n),
+            Op::Affinity(c) => set_affinity(pid, c),
+            Op::Efficiency(on) => set_efficiency(pid, *on),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +171,32 @@ mod tests {
         set_affinity(s.pid(), &all[..1]).unwrap();
         assert_eq!(get_affinity(s.pid()).unwrap(), vec![all[0]]);
         assert!(set_affinity(s.pid(), &[]).is_err());
+    }
+
+    #[test]
+    fn efficiency_mode_lowers_cpu_and_io_priority() {
+        let s = Sleeper::new();
+        Op::Efficiency(true).apply(s.pid()).unwrap();
+        let t = std::fs::read_to_string(format!("/proc/{}/stat", s.pid())).unwrap();
+        let nice: i64 = t[t.rfind(')').unwrap() + 2..].split_whitespace().nth(16).unwrap().parse().unwrap();
+        assert_eq!(nice, 19);
+        assert_eq!(get_ioprio_class(s.pid()).unwrap(), IOPRIO_CLASS_IDLE);
+        // Turning it off needs privilege to lower nice: it must fail cleanly, not panic.
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(Op::Efficiency(false).apply(s.pid()).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn op_dispatch() {
+        let s = Sleeper::new();
+        Op::Nice(3).apply(s.pid()).unwrap();
+        Op::Signal(libc::SIGSTOP).apply(s.pid()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(s.state(), 'T');
+        Op::Signal(libc::SIGCONT).apply(s.pid()).unwrap();
+        assert!(Op::Affinity(vec![]).apply(s.pid()).is_err());
+        assert!(Op::Signal(libc::SIGTERM).apply(u32::MAX - 1).is_err()); // nonexistent pid
     }
 
     #[test]
