@@ -149,10 +149,17 @@ met on the light tabs (CPU) and, by PSS, on every tab; the process tabs stay abo
 * **No per-process network column.** The kernel has no cheap per-process byte counters; doing it
   properly needs eBPF (root). System-wide and per-adapter throughput is shown.
 * **GPU:** AMD (amdgpu) is fully supported and tested on real hardware. **NVIDIA** support (via
-  `nvidia-smi`) is tested end to end against a *stand-in* `nvidia-smi` script (discovery, the streaming
-  child, the reader thread, sampling) plus unit tests of the CSV parser, but has **not** been run on real
-  NVIDIA hardware, so the real tool's exact output rests on its documentation. Intel GPUs aren't listed on
-  the Performance tab (per-process GPU usage works for any DRM driver).
+  `nvidia-smi`) has **not** been run on real NVIDIA hardware. What *is* verified:
+  * the plumbing end to end against a stand-in `nvidia-smi` script (discovery, the streaming child,
+    the reader thread, sampling), plus unit tests of the CSV parser;
+  * against NVIDIA's manual page and a Dell support article: `-lms/--loop-ms`,
+    `--format=csv,noheader,nounits`, unsupported values printed as an `N/A` marker, and the query
+    fields `clocks.gr`, `clocks.mem`, `temperature.gpu`, `memory.used`, `memory.total`,
+    `power.draw`, `utilization.*`.
+  Not confirmed from those sources: the fields `fan.speed`, `index` and `name` (both widely used) and
+  the exact comma spacing; the parser trims every field and treats any non-numeric value (`N/A`,
+  `[N/A]`, `[Not Supported]`) as "no reading". Intel GPUs aren't listed on the Performance tab
+  (per-process GPU usage works for any DRM driver).
 * **Per-process GPU and Disk** columns only cover your own processes (others' `fdinfo`/`io` are
   root-only).
 * **Efficiency mode** is an approximation: nice 19 + idle I/O class. Turning it off raises the
