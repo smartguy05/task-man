@@ -133,6 +133,8 @@ Pages other than Performance are built the first time you open them (saves 2–4
 across ~130 libraries. Disabling GIO's optional modules saves 1 MB and `GTK_A11Y=none` another 2 MB (at the
 cost of screen-reader support), so ≈ 65–67 MB is the floor for a GTK 4 / libadwaita app. PSS, which splits
 shared pages between the programs using them, is the fair number.
+Forcing a smaller static font would save ≈ 5 MB RSS, but the app deliberately keeps the system UI font so it looks
+like the rest of the desktop (decision recorded; revert-able with one `font-family` rule in `data/style.css`).
 
 Every visible Details column costs about 2 MB of PSS (11 columns ≈ 60 MB), which is why CPU time,
 Threads and Nice start hidden; turn them on with the **Columns** button.
